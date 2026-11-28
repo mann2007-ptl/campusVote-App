@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform, NativeModules } from 'react-native';
 import Constants from 'expo-constants';
 
-const RENDER_API_URL = 'https://campusvote-backend.onrender.com/api';
+const RENDER_API_URL = 'https://campusvote-app-1.onrender.com/api';
 const ACTIVE_WIFI_IP = '192.168.1.119';
 
 export const isValidIpv4 = (ip) => {
@@ -54,18 +54,14 @@ export const getHostIp = () => {
 };
 
 export const getDynamicBaseUrl = () => {
-  const host = getHostIp();
-  if (host === ACTIVE_WIFI_IP) {
-    return RENDER_API_URL;
-  }
-  return `http://${host}:5000/api`;
+  return RENDER_API_URL;
 };
 
 export const DEFAULT_BASE_URL = getDynamicBaseUrl();
 
 const api = axios.create({
   baseURL: DEFAULT_BASE_URL,
-  timeout: 8000,
+  timeout: 20000,
 });
 
 api.interceptors.request.use(async (config) => {
@@ -75,7 +71,10 @@ api.interceptors.request.use(async (config) => {
     !customUrl ||
     !customUrl.startsWith('http') ||
     customUrl.includes('exp.direct') ||
-    customUrl.includes('expo.dev');
+    customUrl.includes('expo.dev') ||
+    customUrl.includes('192.168.') ||
+    customUrl.includes('10.89.') ||
+    customUrl.includes('campusvote-backend.onrender.com');
 
   if (isInvalidCustom) {
     config.baseURL = dynamicUrl;

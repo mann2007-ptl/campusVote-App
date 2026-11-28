@@ -94,7 +94,10 @@ export default function AuthScreen() {
       if (
         !saved ||
         saved.includes('exp.direct') ||
-        saved.includes('expo.dev')
+        saved.includes('expo.dev') ||
+        saved.includes('192.168.') ||
+        saved.includes('10.89.') ||
+        saved.includes('campusvote-backend.onrender.com')
       ) {
         await AsyncStorage.setItem('server_url', dynamicUrl);
         setServerUrl(dynamicUrl);
@@ -584,7 +587,7 @@ export default function AuthScreen() {
                 onChangeText={setServerUrl}
                 autoCapitalize="none"
                 autoCorrect={false}
-                placeholder="http://192.168.1.102:5000/api"
+                placeholder="https://campusvote-app-1.onrender.com/api"
                 placeholderTextColor={COLORS.textMuted}
               />
             </View>
