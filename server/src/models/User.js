@@ -1,0 +1,52 @@
+const mongoose = require('mongoose');
+
+const userSchema = new mongoose.Schema(
+  {
+    name: {
+      type: String,
+      required: [true, 'Name is required'],
+      trim: true,
+    },
+    email: {
+      type: String,
+      required: [true, 'Email is required'],
+      unique: true,
+      lowercase: true,
+      trim: true,
+    },
+    studentId: {
+      type: String,
+      required: [true, 'Student ID is required'],
+      unique: true,
+      trim: true,
+    },
+    passwordHash: {
+      type: String,
+      required: [true, 'Password hash is required'],
+    },
+    role: {
+      type: String,
+      enum: ['admin', 'voter', 'candidate'],
+      default: 'voter',
+    },
+    biometricsEnrolled: {
+      type: Boolean,
+      default: false,
+    },
+    biometricType: {
+      type: String,
+      enum: ['face', 'fingerprint', 'iris', 'biometric', 'none'],
+      default: 'none',
+    },
+    faceBiometricHash: {
+      type: String,
+      default: null,
+      index: true,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+module.exports = mongoose.model('User', userSchema);
