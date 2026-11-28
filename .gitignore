@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Environment variables & secrets
+.env
+.env.local
+*.env
+
+# Large binaries & builds
+*.apk
+*.aab
+*.ipa
+CampusVote.apk
+dist/
+build/
+
+# Expo & Metro caches
+.expo/
+.expo-shared/
+web-build/
+
+# Operating System files
+.DS_Store
+Thumbs.db
+*.log
