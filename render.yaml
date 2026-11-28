@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: campusvote-backend
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm install
+    startCommand: node src/server.js
+    envVars:
+      - key: PORT
+        value: 5000
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_SECURITY_KEY
+        value: CAMPUS_ADMIN_2026
