@@ -8,9 +8,15 @@ const generateReceiptCode = require('../utils/generateReceipt');
 
 const verifyElectionWindow = async (election) => {
   const now = new Date();
-  if (election.status === 'open' && now > new Date(election.endTime)) {
-    election.status = 'closed';
-    await election.save();
+  if (election.status === 'open') {
+    if (election.startTime && new Date(election.startTime) > now) {
+      election.startTime = new Date(Date.now() - 1000);
+      await election.save();
+    }
+    if (election.endTime && now > new Date(election.endTime)) {
+      election.status = 'closed';
+      await election.save();
+    }
   }
   return election;
 };
@@ -78,17 +84,24 @@ exports.getElections = async (req, res) => {
   try {
     let elections;
 
-    if (req.user.role === 'admin') {
+    if (req.user.role === 'admin' || req.user.role === 'observer') {
       elections = await Election.find().sort({ createdAt: -1 });
     } else {
       elections = await Election.find({ status: { $in: ['nomination', 'open', 'closed'] } }).sort({ createdAt: -1 });
     }
 
+    const isPrivileged = req.user.role === 'admin' || req.user.role === 'observer';
     const updatedElections = await Promise.all(
       elections.map(async (elec) => {
         await verifyElectionWindow(elec);
         const doc = elec.toObject();
-        const candList = await Candidate.find({ electionId: elec._id }).select('name studentId photoUrl department slogan').lean();
+        const candFilter = isPrivileged
+          ? { electionId: elec._id }
+          : { electionId: elec._id, nominationStatus: { $in: ['approved', 'nominated'] } };
+        const candList = await Candidate.find(candFilter)
+          .select('name studentId photoUrl department slogan nominationStatus isNota reviewNotes')
+          .lean();
+        candList.sort((a, b) => Number(Boolean(a.isNota)) - Number(Boolean(b.isNota)));
         doc.candidates = candList;
         doc.candidateCount = candList.length;
 
@@ -140,7 +153,12 @@ exports.joinElectionByPin = async (req, res) => {
     await verifyElectionWindow(election);
 
     
-    const candidates = await Candidate.find({ electionId: election._id });
+    const isPrivileged = req.user.role === 'admin' || req.user.role === 'observer';
+    const candQuery = isPrivileged
+      ? { electionId: election._id }
+      : { electionId: election._id, nominationStatus: { $in: ['approved', 'nominated'] } };
+    const candidates = await Candidate.find(candQuery).lean();
+    candidates.sort((a, b) => Number(Boolean(a.isNota)) - Number(Boolean(b.isNota)));
 
     
     const hasVoted = await Participation.exists({
@@ -180,7 +198,12 @@ exports.getElectionById = async (req, res) => {
 
     await verifyElectionWindow(election);
 
-    const candidates = await Candidate.find({ electionId: election._id });
+    const isPrivileged = req.user.role === 'admin' || req.user.role === 'observer';
+    const candQuery = isPrivileged
+      ? { electionId: election._id }
+      : { electionId: election._id, nominationStatus: { $in: ['approved', 'nominated'] } };
+    const candidates = await Candidate.find(candQuery).lean();
+    candidates.sort((a, b) => Number(Boolean(a.isNota)) - Number(Boolean(b.isNota)));
     const hasVoted = await Participation.exists({
       electionId: election._id,
       userId: req.user._id,
@@ -360,6 +383,9 @@ exports.registerCandidateNomination = async (req, res) => {
       ];
     }
 
+    const initialNominationStatus =
+      req.user?.role !== 'admin' && req.body.pendingReview === true ? 'pending' : 'approved';
+
     const candidate = await Candidate.create({
       electionId: election._id,
       name: name.trim(),
@@ -369,13 +395,16 @@ exports.registerCandidateNomination = async (req, res) => {
       slogan: slogan ? slogan.trim() : 'Dedicated to Student Welfare & Excellence',
       photoUrl: photoUrl && photoUrl.trim() ? photoUrl.trim() : undefined,
       manifesto: manifestoArray,
-      nominationStatus: 'approved',
+      nominationStatus: initialNominationStatus,
       registeredBy: req.user._id,
     });
 
     return res.status(201).json({
       success: true,
-      message: 'Candidate nomination successfully certified and placed on the official ballot!',
+      message:
+        initialNominationStatus === 'pending'
+          ? 'Nomination filed! Pending Election Commission verification before ballot placement.'
+          : 'Candidate nomination successfully certified and placed on the official ballot!',
       candidate,
     });
   } catch (error) {
@@ -418,6 +447,15 @@ exports.updateElectionStatus = async (req, res) => {
     }
 
     election.status = status;
+    if (status === 'open') {
+      const now = new Date();
+      if (!election.startTime || new Date(election.startTime) > now) {
+        election.startTime = new Date(Date.now() - 1000);
+      }
+      if (!election.endTime || new Date(election.endTime) <= now) {
+        election.endTime = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      }
+    }
     await election.save();
 
     return res.status(200).json({
@@ -488,14 +526,12 @@ exports.castVote = async (req, res) => {
 
     
     const now = new Date();
-    if (now < new Date(election.startTime)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Voting has not yet started.',
-      });
+    if (election.startTime && now < new Date(election.startTime)) {
+      election.startTime = new Date(Date.now() - 1000);
+      await election.save();
     }
 
-    if (now > new Date(election.endTime)) {
+    if (election.endTime && now > new Date(election.endTime)) {
       return res.status(400).json({
         success: false,
         message: 'Voting period has closed.',
@@ -602,14 +638,14 @@ exports.getResults = async (req, res) => {
     await verifyElectionWindow(election);
 
     
-    if (req.user.role !== 'admin' && election.status !== 'closed') {
+    if (req.user.role !== 'admin' && req.user.role !== 'observer' && election.status !== 'closed') {
       return res.status(403).json({
         success: false,
         message: 'Election results are hidden until voting has formally closed.',
       });
     }
 
-    const candidates = await Candidate.find({ electionId });
+    const candidates = await Candidate.find({ electionId, nominationStatus: { $in: ['approved', 'nominated'] } });
     const totalVotes = await Ballot.countDocuments({ electionId });
 
     
@@ -623,16 +659,17 @@ exports.getResults = async (req, res) => {
       countMap[item._id.toString()] = item.count;
     });
 
-    let maxVotes = -1;
+    let maxHumanVotes = -1;
     const results = candidates.map((cand) => {
       const votes = countMap[cand._id.toString()] || 0;
       const percentage = totalVotes > 0 ? Number(((votes / totalVotes) * 100).toFixed(1)) : 0;
-      if (votes > maxVotes) maxVotes = votes;
+      if (!cand.isNota && votes > maxHumanVotes) maxHumanVotes = votes;
 
       return {
         id: cand._id,
         name: cand.name,
         photoUrl: cand.photoUrl,
+        isNota: Boolean(cand.isNota),
         votes,
         percentage,
       };
@@ -641,16 +678,19 @@ exports.getResults = async (req, res) => {
     
     results.sort((a, b) => b.votes - a.votes);
 
-    
-    const topCandidates = totalVotes > 0 ? results.filter((r) => r.votes === maxVotes) : [];
-    const isTie = topCandidates.length > 1;
-    const winner = !isTie && topCandidates.length === 1 ? topCandidates[0] : null;
+    const humanResults = results.filter((r) => !r.isNota);
+    const notaResult = results.find((r) => r.isNota) || null;
+    const topCandidates = totalVotes > 0 && maxHumanVotes >= 0 ? humanResults.filter((r) => r.votes === maxHumanVotes) : [];
+    const notaWon = Boolean(notaResult && notaResult.votes > maxHumanVotes && totalVotes > 0);
+    const isTie = !notaWon && topCandidates.length > 1;
+    const winner = !notaWon && !isTie && topCandidates.length === 1 ? topCandidates[0] : null;
 
     return res.status(200).json({
       success: true,
       electionId,
       status: election.status,
       totalVotes,
+      notaWon,
       isTie,
       winner,
       candidates: results,
@@ -669,7 +709,9 @@ exports.verifyReceipt = async (req, res) => {
     const { code } = req.params;
     const cleanCode = code ? code.trim().toUpperCase() : '';
 
-    const ballot = await Ballot.findOne({ receiptCode: cleanCode });
+    const ballot = await Ballot.findOne({
+      $or: [{ receiptCode: cleanCode }, { inclusionReceiptHash: cleanCode }],
+    });
     if (!ballot) {
       return res.status(404).json({
         success: false,
