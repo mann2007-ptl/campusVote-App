@@ -31,6 +31,8 @@ const sanitizeUserV2 = (user) => {
     email: user.email,
     studentId: user.studentId,
     role: user.role,
+    department: user.department || 'Computer Science & Engineering',
+    academicYear: user.academicYear || 'Student Body',
     biometricsEnrolled: user.biometricsEnrolled,
     biometricType: user.biometricType,
     hasDevicePasskey: Boolean(user.devicePublicKey),
@@ -48,6 +50,8 @@ exports.registerV2 = async (req, res) => {
       studentId,
       password,
       role,
+      department,
+      academicYear,
       adminSecretKey,
       devicePublicKey,
       deviceAttestationLevel,
@@ -89,6 +93,17 @@ exports.registerV2 = async (req, res) => {
       }
     }
 
+    if (role === 'observer') {
+      const observerKey = process.env.OBSERVER_AUDIT_KEY || 'OBSERVER-AUDIT-2026';
+      const adminKey = process.env.ADMIN_SECURITY_KEY || 'CAMPUS_ADMIN_2026';
+      if (!adminSecretKey || (adminSecretKey.trim() !== observerKey && adminSecretKey.trim() !== adminKey)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Invalid Independent Observer Audit Key.',
+        });
+      }
+    }
+
     const cleanEmail = email.toLowerCase().trim();
     const cleanStudentId = studentId.trim().toUpperCase();
 
@@ -110,12 +125,16 @@ exports.registerV2 = async (req, res) => {
       ? deviceAttestationLevel
       : (devicePublicKey ? 'software-fallback' : 'none');
 
+    const normalizedRole = ['admin', 'observer', 'candidate', 'voter'].includes(role) ? role : 'voter';
+
     const user = await User.create({
       name: name.trim(),
       email: cleanEmail,
       studentId: cleanStudentId,
       passwordHash,
-      role: role === 'admin' ? 'admin' : (role === 'candidate' ? 'candidate' : 'voter'),
+      role: normalizedRole,
+      department: department ? department.trim() : 'Computer Science & Engineering',
+      academicYear: academicYear ? academicYear.trim() : 'Student Body',
       biometricsEnrolled: Boolean(devicePublicKey),
       biometricType: devicePublicKey ? 'biometric' : 'none',
       faceBiometricHash: null,
