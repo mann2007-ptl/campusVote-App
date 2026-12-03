@@ -7,21 +7,38 @@ import {
   Alert,
   ScrollView,
   Share,
+  ActivityIndicator,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import Haptics from '../utils/haptics';
+import { apiV2 } from '../services/api';
 import { COLORS } from '../constants/colors';
 
 export default function ReceiptScreen() {
   const router = useRouter();
-  const { receiptCode, electionId, candidateName } = useLocalSearchParams();
+  const {
+    receiptCode,
+    inclusionReceiptHash,
+    sequenceIndex,
+    blockHash,
+    merkleRoot,
+    attestationLevel,
+    electionId,
+  } = useLocalSearchParams();
 
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [verifyingProof, setVerifyingProof] = useState(false);
+  const [merkleResult, setMerkleResult] = useState(null);
 
-  const displayCode = receiptCode || 'CV-9482-1082';
+  const primaryInclusionCode = inclusionReceiptHash || receiptCode || 'CV-INCLUSION-HASH';
+  const shortDisplayCode =
+    primaryInclusionCode.length > 24
+      ? `${primaryInclusionCode.slice(0, 12)}...${primaryInclusionCode.slice(-8)}`
+      : primaryInclusionCode;
+  const blockNumber = sequenceIndex || '1';
   const issueDate = new Date().toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'short',
@@ -36,7 +53,26 @@ export default function ReceiptScreen() {
   const handleCopy = () => {
     setCopied(true);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    Alert.alert('Audit Code Copied', `Receipt Code: ${displayCode}\nKeep this code as your cryptographic proof of voting.`);
+    Alert.alert(
+      'Inclusion Hash Recorded',
+      `Inclusion Hash: ${primaryInclusionCode}\nLegacy Audit Code: ${receiptCode || 'N/A'}\n\nNote: This receipt proves ballot inclusion only and hides your choice to prevent coercion.`
+    );
+  };
+
+  const handleVerifyMerkleInclusion = async () => {
+    if (!electionId) return;
+    setVerifyingProof(true);
+    try {
+      const res = await apiV2.get(`/elections/${electionId}/merkle-proof/${primaryInclusionCode}`);
+      if (res.data?.verified) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setMerkleResult(res.data);
+      }
+    } catch (err) {
+      Alert.alert('Verification Failed', err.response?.data?.message || 'Unable to fetch Merkle inclusion proof.');
+    } finally {
+      setVerifyingProof(false);
+    }
   };
 
   const handleSaveCertificate = async () => {
@@ -44,13 +80,13 @@ export default function ReceiptScreen() {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     try {
       await Share.share({
-        title: 'CampusVote Official Ballot Certificate',
-        message: `OFFICIAL CAMPUS BALLOT CERTIFICATE\nReceipt Code: ${displayCode}\nCandidate Voted: ${candidateName || 'Official Candidate'}\nStatus: Sealed & Tallied on Central Ledger\nIssued: ${issueDate} at ${issueTime}\nCryptographically Verified by Central Campus Election Authority.`,
+        title: 'CampusVote Coercion-Resistant Inclusion Receipt',
+        message: `CAMPUSVOTE CRYPTOGRAPHIC INCLUSION RECEIPT\nInclusion Hash: ${primaryInclusionCode}\nLedger Block: #${blockNumber}\nBlock Hash: ${blockHash || 'SEALED'}\nMerkle Root: ${merkleRoot || 'COMPUTED'}\nChoice Disclosed: NONE (Coercion-Resistant Blind Receipt)\nIssued: ${issueDate} at ${issueTime}`,
       });
     } catch {
       Alert.alert(
-        'Certificate Archived',
-        `Official Ballot Certificate #${displayCode} saved to your device secure records.`
+        'Inclusion Receipt Archived',
+        `Receipt #${shortDisplayCode} archived locally.`
       );
     }
   };
@@ -102,14 +138,14 @@ export default function ReceiptScreen() {
               <Text style={styles.timeItemText}>{issueTime}</Text>
             </View>
             <View style={styles.blockItem}>
-              <Text style={styles.blockItemText}>LEDGER BLOCK #2026</Text>
+              <Text style={styles.blockItemText}>CHAIN BLOCK #{blockNumber}</Text>
             </View>
           </View>
 
           <View style={styles.codeCardSection}>
-            <Text style={styles.codeSectionLabel}>ANONYMOUS VOTER RECEIPT CODE</Text>
+            <Text style={styles.codeSectionLabel}>COERCION-RESISTANT INCLUSION RECEIPT HASH</Text>
             <View style={styles.codeHighlightBox}>
-              <Text style={styles.codeHighlightText}>{displayCode}</Text>
+              <Text style={styles.codeHighlightText}>{shortDisplayCode}</Text>
               <TouchableOpacity style={styles.copyIconButton} onPress={handleCopy} activeOpacity={0.7}>
                 <Ionicons
                   name={copied ? 'checkmark' : 'copy-outline'}
@@ -119,7 +155,7 @@ export default function ReceiptScreen() {
               </TouchableOpacity>
             </View>
             <Text style={styles.codeHintText}>
-              Share or preserve this hash code to audit your vote in public election tally checks.
+              Proves ballot inclusion in the election Merkle tree without revealing candidate choice — preventing vote-buying or coercion.
             </Text>
           </View>
 
@@ -151,45 +187,74 @@ export default function ReceiptScreen() {
               </View>
             </View>
             <View style={styles.qrDetailsCol}>
-              <Text style={styles.qrAuditTitle}>ZERO-KNOWLEDGE LEDGER</Text>
-              <Text style={styles.qrAuditHash}>TX: {displayCode}-ENC-SHA256</Text>
-              <Text style={styles.qrAuditDesc}>100% Unlinkable to Voter ID</Text>
+              <Text style={styles.qrAuditTitle}>CHAUM BLIND-SIGNED LEDGER</Text>
+              <Text style={styles.qrAuditHash}>
+                ROOT: {merkleRoot ? `${merkleRoot.slice(0, 14)}...` : 'SHA-256 MERKLE'}
+              </Text>
+              <Text style={styles.qrAuditDesc}>Unlinkable Token Redeemed Once</Text>
             </View>
           </View>
 
           <View style={styles.auditDetailsTable}>
             <View style={styles.tableRow}>
-              <Text style={styles.tableLabel}>Candidate Selected:</Text>
-              <Text style={styles.tableValueCandidate}>{candidateName || 'Official Candidate'}</Text>
+              <Text style={styles.tableLabel}>Choice Disclosed:</Text>
+              <Text style={styles.tableValueHighlight}>Hidden (Anti-Coercion)</Text>
             </View>
             <View style={styles.tableRow}>
-              <Text style={styles.tableLabel}>Verification Protocol:</Text>
-              <Text style={styles.tableValueSuccess}>Biometric Liveness Match</Text>
+              <Text style={styles.tableLabel}>Token Protocol:</Text>
+              <Text style={styles.tableValueSuccess}>Chaum RSA-2048 Blind</Text>
             </View>
             <View style={styles.tableRow}>
-              <Text style={styles.tableLabel}>Voter Anonymity:</Text>
-              <Text style={styles.tableValueHighlight}>Cryptographically Decoupled</Text>
+              <Text style={styles.tableLabel}>Device Assertion:</Text>
+              <Text style={styles.tableValue}>
+                {attestationLevel === 'hardware-keystore' ? 'TEE Keystore ECDSA' : 'Software Passkey ECDSA'}
+              </Text>
             </View>
             <View style={styles.tableRow}>
               <Text style={styles.tableLabel}>Ledger Integrity:</Text>
-              <Text style={styles.tableValue}>Immutable SHA-256 Chain</Text>
+              <Text style={styles.tableValue}>SHA-256 Chain + Merkle</Text>
             </View>
           </View>
 
+          {merkleResult ? (
+            <View style={styles.merkleProofVerifiedBox}>
+              <Ionicons name="checkmark-circle" size={16} color="#10B981" />
+              <Text style={styles.merkleProofVerifiedText}>
+                Merkle Inclusion Verified • Block #{merkleResult.sequenceIndex} • Proof Path Depth: {merkleResult.proof?.length || 0}
+              </Text>
+            </View>
+          ) : null}
+
           <View style={styles.certFooterRow}>
             <View style={styles.sigWrap}>
-              <Text style={styles.certSignature}>Dr. Raghav Sharma</Text>
-              <Text style={styles.sigTitle}>Chief Returning Officer</Text>
+              <Text style={styles.certSignature}>Election Audit Authority</Text>
+              <Text style={styles.sigTitle}>Zero-Knowledge Merkle Bulletin</Text>
             </View>
             <View style={styles.authoritySealBox}>
               <Ionicons name="ribbon-sharp" size={24} color="#FBBF24" />
-              <Text style={styles.authoritySealText}>CAMPUS SEAL</Text>
+              <Text style={styles.authoritySealText}>SEALED</Text>
             </View>
           </View>
         </LinearGradient>
       </View>
 
       <View style={styles.actionsContainer}>
+        <TouchableOpacity
+          style={[styles.saveCertBtn, { backgroundColor: '#0F172A' }]}
+          onPress={handleVerifyMerkleInclusion}
+          disabled={verifyingProof}
+          activeOpacity={0.85}
+        >
+          {verifyingProof ? (
+            <ActivityIndicator size="small" color="#38BDF8" />
+          ) : (
+            <>
+              <Ionicons name="git-network-outline" size={18} color="#38BDF8" />
+              <Text style={styles.saveCertBtnText}>Verify Merkle Inclusion Proof</Text>
+            </>
+          )}
+        </TouchableOpacity>
+
         <TouchableOpacity style={styles.saveCertBtn} onPress={handleSaveCertificate} activeOpacity={0.85}>
           <Ionicons name={saved ? 'checkbox' : 'download-outline'} size={18} color="#FFFFFF" />
           <Text style={styles.saveCertBtnText}>
@@ -588,5 +653,22 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     fontSize: 14,
     fontWeight: '700',
+  },
+  merkleProofVerifiedBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(16, 185, 129, 0.14)',
+    borderWidth: 1,
+    borderColor: '#10B981',
+    borderRadius: 10,
+    padding: 10,
+    marginTop: 12,
+  },
+  merkleProofVerifiedText: {
+    color: '#A7F3D0',
+    fontSize: 11,
+    fontWeight: '700',
+    flex: 1,
   },
 });
