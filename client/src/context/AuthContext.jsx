@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import api from '../services/api';
+import { apiV2 } from '../services/api';
+import { enrollDevicePasskey, getStoredDevicePasskeyInfo } from '../utils/devicePasskey';
 
 const AuthContext = createContext({});
 
@@ -13,18 +14,39 @@ export const AuthProvider = ({ children }) => {
     checkSavedAuth();
   }, []);
 
+  const syncDeviceKeyIfNeeded = async (authUser) => {
+    if (!authUser || authUser.hasDevicePasskey) return authUser;
+    try {
+      const existing = await getStoredDevicePasskeyInfo();
+      const keyBundle = existing.hasPrivateKey && existing.devicePublicKey
+        ? existing
+        : await enrollDevicePasskey();
+      const res = await apiV2.post('/auth/enroll-device-key', {
+        devicePublicKey: keyBundle.devicePublicKey,
+        deviceAttestationLevel: keyBundle.deviceAttestationLevel,
+        dpdpConsentGiven: true,
+        purgeLegacyBiometric: true,
+      });
+      if (res.data?.success && res.data.user) {
+        return res.data.user;
+      }
+    } catch {}
+    return authUser;
+  };
+
   const checkSavedAuth = async () => {
     try {
       const savedToken = await AsyncStorage.getItem('token');
       if (savedToken) {
         setToken(savedToken);
-        const res = await api.get('/auth/me');
+        const res = await apiV2.get('/auth/me');
         if (res.data?.success) {
           setUser(res.data.user);
         }
       }
     } catch {
       await AsyncStorage.removeItem('token');
+      await AsyncStorage.removeItem('refresh_token');
       setToken(null);
       setUser(null);
     } finally {
@@ -34,13 +56,16 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password) => {
     try {
-      const res = await api.post('/auth/login', { email, password });
+      const res = await apiV2.post('/auth/login', { email, password });
       if (res.data?.success) {
-        const authToken = res.data.token;
-        const authUser = res.data.user;
+        const authToken = res.data.accessToken || res.data.token;
         await AsyncStorage.setItem('token', authToken);
+        if (res.data.refreshToken) {
+          await AsyncStorage.setItem('refresh_token', res.data.refreshToken);
+        }
         setToken(authToken);
-        setUser(authUser);
+        const syncedUser = await syncDeviceKeyIfNeeded(res.data.user);
+        setUser(syncedUser);
         return { success: true };
       }
       return { success: false, message: res.data?.message || 'Login failed.' };
@@ -51,13 +76,15 @@ export const AuthProvider = ({ children }) => {
 
   const register = async (data) => {
     try {
-      const res = await api.post('/auth/register', data);
+      const res = await apiV2.post('/auth/register', data);
       if (res.data?.success) {
-        const authToken = res.data.token;
-        const authUser = res.data.user;
+        const authToken = res.data.accessToken || res.data.token;
         await AsyncStorage.setItem('token', authToken);
+        if (res.data.refreshToken) {
+          await AsyncStorage.setItem('refresh_token', res.data.refreshToken);
+        }
         setToken(authToken);
-        setUser(authUser);
+        setUser(res.data.user);
         return { success: true };
       }
       return { success: false, message: res.data?.message || 'Registration failed.' };
@@ -67,7 +94,11 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = async () => {
+    try {
+      await apiV2.post('/auth/logout-all');
+    } catch {}
     await AsyncStorage.removeItem('token');
+    await AsyncStorage.removeItem('refresh_token');
     setToken(null);
     setUser(null);
   };
