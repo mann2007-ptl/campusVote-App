@@ -26,8 +26,18 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['admin', 'voter', 'candidate'],
+      enum: ['admin', 'observer', 'voter', 'candidate'],
       default: 'voter',
+    },
+    department: {
+      type: String,
+      trim: true,
+      default: 'Computer Science & Engineering',
+    },
+    academicYear: {
+      type: String,
+      trim: true,
+      default: 'Student Body',
     },
     biometricsEnrolled: {
       type: Boolean,
