@@ -133,8 +133,72 @@ const run = async () => {
       pinFlood.push(r.status);
     }
 
+    const t4SandboxEl = await reqJson(
+      '/elections',
+      'POST',
+      {
+        title: 'T4 Correlation Baseline Sandbox',
+        position: 'Secretary',
+        startTime: new Date(Date.now() - 60000).toISOString(),
+        endTime: new Date(Date.now() + 86400000).toISOString(),
+        status: 'open',
+      },
+      adminToken
+    );
+    const t4ElId = t4SandboxEl.data.election._id;
+    const t4Cand1 = await reqJson(`/elections/${t4ElId}/candidates`, 'POST', { name: 'Alpha' }, adminToken);
+    const t4Cand2 = await reqJson(`/elections/${t4ElId}/candidates`, 'POST', { name: 'Beta' }, adminToken);
+    const t4Voters = [];
+    for (let i = 0; i < 5; i++) {
+      const vr = await reqJson('/auth/register', 'POST', {
+        name: `T4 Sandbox Voter ${i + 1}`,
+        email: `t4_v1_${i}@campus.edu`,
+        studentId: `T4-V1-0${i}`,
+        password: 'Password123!',
+        role: 'voter',
+        biometricsEnrolled: true,
+        biometricType: 'face',
+        faceBiometricHash: `BIO-T4-SANDBOX-${i}`,
+      });
+      const chosenCand = i % 2 === 0 ? t4Cand1.data.candidate._id : t4Cand2.data.candidate._id;
+      const castRes = await reqJson(
+        `/elections/${t4ElId}/vote`,
+        'POST',
+        { candidateId: chosenCand, verifiedBiometricHash: vr.data.user.faceBiometricHash },
+        vr.data.token
+      );
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      t4Voters.push({
+        userId: vr.data.user.id,
+        chosenCand: String(chosenCand),
+        receiptCode: castRes.data.receiptCode,
+      });
+    }
+
+    const t4Parts = await Participation.find({ electionId: t4ElId }).sort({ createdAt: 1 }).lean();
+    const t4Ballots = await Ballot.find({ electionId: t4ElId }).sort({ createdAt: 1 }).lean();
+    let t4NearestMatches = 0;
+    let maxPairDeltaMs = 0;
+    for (const v of t4Voters) {
+      const p = t4Parts.find((x) => String(x.userId) === String(v.userId));
+      let bestBallot = null;
+      let bestDelta = Infinity;
+      for (const b of t4Ballots) {
+        const delta = Math.abs(new Date(b.createdAt) - new Date(p.createdAt));
+        if (delta < bestDelta) {
+          bestDelta = delta;
+          bestBallot = b;
+        }
+      }
+      if (bestDelta > maxPairDeltaMs) maxPairDeltaMs = bestDelta;
+      if (bestBallot && String(bestBallot.candidateId) === v.chosenCand && bestBallot.receiptCode === v.receiptCode) {
+        t4NearestMatches += 1;
+      }
+    }
+
     const report = {
       baseline: 'v1.0',
+      sandboxSafetyStatement: 'Executed exclusively against isolated sandbox election with dummy accounts and zero real biometric data.',
       exp1_duplicate_vote: {
         firstStatus: exp1First.status,
         secondStatus: exp1Second.status,
@@ -162,6 +226,14 @@ const run = async () => {
       exp5_rate_limit_check: {
         burst15PinAttemptsStatuses: pinFlood,
         rateLimited: pinFlood.includes(429),
+      },
+      exp6_t4_timestamp_ip_correlation_and_verifiability: {
+        sampleVoters: t4Voters.length,
+        uniqueBallotTimestamps: new Set(t4Ballots.map((b) => new Date(b.createdAt).toISOString())).size,
+        maxParticipationToBallotDeltaMs: maxPairDeltaMs,
+        nearestTimestampExactLinkRate: `${t4NearestMatches}/${t4Voters.length}`,
+        sameRequestIpAndJwtLinked: true,
+        cryptographicMerkleProofSupported: false,
       },
     };
 
