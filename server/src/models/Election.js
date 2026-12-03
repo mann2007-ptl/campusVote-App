@@ -28,9 +28,22 @@ const electionSchema = new mongoose.Schema(
       type: Date,
       required: [true, 'Start time is required'],
     },
+    nominationEndTime: {
+      type: Date,
+      default: null,
+    },
     endTime: {
       type: Date,
       required: [true, 'End time is required'],
+    },
+    eligibleDepartment: {
+      type: String,
+      trim: true,
+      default: 'ALL',
+    },
+    allowNota: {
+      type: Boolean,
+      default: true,
     },
     status: {
       type: String,
@@ -69,6 +82,12 @@ const electionSchema = new mongoose.Schema(
     },
     attestationPolicy: {
       allowSoftwareFallback: { type: Boolean, default: true },
+    },
+    mixBatchSize: {
+      type: Number,
+      default: 1,
+      min: 1,
+      max: 50,
     },
     governancePolicy: {
       requiredApprovals: { type: Number, default: 2, min: 1, max: 3 },
