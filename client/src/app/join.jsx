@@ -12,7 +12,7 @@ import {
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import Haptics from '../utils/haptics';
-import api from '../services/api';
+import api, { apiV2 } from '../services/api';
 import { COLORS } from '../constants/colors';
 import { BrandLogo } from '../components/BrandLogo';
 import { QrScannerModal } from '../components/QrScannerModal';
@@ -36,7 +36,7 @@ export default function JoinPinScreen() {
 
     setLoading(true);
     try {
-      const res = await api.post('/elections/join', { pin: code });
+      const res = await apiV2.post('/elections/join', { pin: code });
       if (res.data?.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         const election = res.data.election;
