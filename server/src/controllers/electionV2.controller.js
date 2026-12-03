@@ -6,6 +6,8 @@ const Ballot = require('../models/Ballot');
 const SpentBlindToken = require('../models/SpentBlindToken');
 const VoteNonce = require('../models/VoteNonce');
 const AdminAuditLog = require('../models/AdminAuditLog');
+const Grievance = require('../models/Grievance');
+const PendingMixBallot = require('../models/PendingMixBallot');
 const generatePin = require('../utils/generatePin');
 const generateReceiptCode = require('../utils/generateReceipt');
 const {
@@ -17,6 +19,8 @@ const {
   computeMerkleRoot,
   buildMerkleProof,
   verifyDeviceAssertionSignature,
+  csprngShuffle,
+  signObserverWitnessBulletin,
 } = require('../utils/cryptoV2');
 
 const appendAdminAuditLog = async ({ electionId, action, user, metadata = {} }) => {
@@ -68,10 +72,14 @@ exports.createElectionV2 = async (req, res) => {
       position,
       description,
       startTime,
+      nominationEndTime,
       endTime,
       status,
+      eligibleDepartment,
+      allowNota,
       requiredApprovals,
       allowSoftwareFallback,
+      mixBatchSize,
     } = req.body;
 
     if (!title || !position || !startTime || !endTime) {
@@ -99,6 +107,9 @@ exports.createElectionV2 = async (req, res) => {
     const kp = generateBlindRsaKeypair(2048);
     const genesisHash = sha256Hex(`CAMPUSVOTE-GENESIS:${pin}:${Date.now()}`);
     const reqApprovals = [1, 2, 3].includes(Number(requiredApprovals)) ? Number(requiredApprovals) : 2;
+    const enableNota = allowNota !== false;
+    const deptFilter = eligibleDepartment && String(eligibleDepartment).trim() ? String(eligibleDepartment).trim() : 'ALL';
+    const batchTarget = Math.min(50, Math.max(1, Number(mixBatchSize) || 1));
 
     const election = await Election.create({
       title: title.trim(),
@@ -106,7 +117,11 @@ exports.createElectionV2 = async (req, res) => {
       description: description ? description.trim() : '',
       pin,
       startTime: new Date(startTime),
+      nominationEndTime: nominationEndTime ? new Date(nominationEndTime) : new Date(startTime),
       endTime: new Date(endTime),
+      eligibleDepartment: deptFilter,
+      allowNota: enableNota,
+      mixBatchSize: batchTarget,
       status: status || 'nomination',
       createdBy: req.user._id,
       blindRsaPublic: { nHex: kp.nHex, eHex: kp.eHex },
@@ -123,12 +138,32 @@ exports.createElectionV2 = async (req, res) => {
       },
     });
 
+    if (enableNota) {
+      await Candidate.create({
+        electionId: election._id,
+        name: 'NOTA (None of the Above)',
+        studentId: 'OFFICIAL-NOTA',
+        department: 'Electoral Commission',
+        academicYear: 'Constitutional Option',
+        slogan: 'Exercise your formal right to abstain or reject all nominated candidates.',
+        manifesto: [
+          'Official institutional democratic abstention option',
+          'Tallied on the SHA-256 hash-chained ballot ledger',
+        ],
+        nominationStatus: 'approved',
+        isNota: true,
+        registeredBy: req.user._id,
+      });
+    }
+
     await appendAdminAuditLog({
       electionId: election._id,
       action: 'ELECTION_CREATED',
       user: req.user,
       metadata: {
         pin: election.pin,
+        eligibleDepartment: deptFilter,
+        allowNota: enableNota,
         requiredApprovals: reqApprovals,
         allowSoftwareFallback: election.attestationPolicy.allowSoftwareFallback,
       },
@@ -170,7 +205,12 @@ exports.joinElectionByPinV2 = async (req, res) => {
     }
 
     await ensureV2ElectionCrypto(election);
-    const candidates = await Candidate.find({ electionId: election._id });
+    const isPrivileged = req.user.role === 'admin' || req.user.role === 'observer';
+    const candFilter = isPrivileged
+      ? { electionId: election._id }
+      : { electionId: election._id, nominationStatus: { $in: ['approved', 'nominated'] } };
+    const candidates = await Candidate.find(candFilter).lean();
+    candidates.sort((a, b) => Number(Boolean(a.isNota)) - Number(Boolean(b.isNota)));
     const hasVoted = await Participation.exists({
       electionId: election._id,
       userId: req.user._id,
@@ -221,15 +261,93 @@ exports.getElectionCryptoParamsV2 = async (req, res) => {
   }
 };
 
+const flushMixBatch = async (electionId) => {
+  const pending = await PendingMixBallot.find({ electionId }).lean();
+  if (!pending.length) {
+    return { flushedCount: 0, merkleRoot: null, lastBallot: null, batchTimestamp: null };
+  }
+
+  const pendingIds = pending.map((p) => p._id);
+  await PendingMixBallot.deleteMany({ _id: { $in: pendingIds } });
+
+  const election = await Election.findById(electionId);
+  if (!election) {
+    return { flushedCount: 0, merkleRoot: null, lastBallot: null, batchTimestamp: null };
+  }
+
+  const shuffled = csprngShuffle(pending);
+  const batchTimestamp = new Date();
+  let seq = election.ballotSequenceCounter || 0;
+  let prevHash = election.lastBallotHash || election.genesisHash || 'GENESIS';
+
+  const ballotDocs = shuffled.map((item) => {
+    seq += 1;
+    const ballotHash = computeBallotHash({
+      electionId: election._id,
+      candidateId: item.candidateId,
+      inclusionReceiptHash: item.inclusionReceiptHash,
+      sequenceIndex: seq,
+      prevHash,
+    });
+    const doc = {
+      electionId: election._id,
+      candidateId: item.candidateId,
+      receiptCode: item.receiptCode,
+      sequenceIndex: seq,
+      prevHash,
+      ballotHash,
+      inclusionReceiptHash: item.inclusionReceiptHash,
+      protocolVersion: 'v2-blind-chained',
+      createdAt: batchTimestamp,
+      updatedAt: batchTimestamp,
+    };
+    prevHash = ballotHash;
+    return doc;
+  });
+
+  await Ballot.collection.insertMany(ballotDocs);
+
+  const allBallots = await Ballot.find({ electionId })
+    .sort({ sequenceIndex: 1 })
+    .select('ballotHash receiptCode')
+    .lean();
+  const allHashes = allBallots.map((b) => b.ballotHash || sha256Hex(b.receiptCode));
+  const merkleRoot = computeMerkleRoot(allHashes);
+
+  await Election.updateOne(
+    { _id: electionId },
+    {
+      $set: {
+        ballotSequenceCounter: seq,
+        lastBallotHash: prevHash,
+        merkleRoot,
+      },
+    }
+  );
+
+  return {
+    flushedCount: ballotDocs.length,
+    merkleRoot,
+    lastBallot: ballotDocs[ballotDocs.length - 1],
+    batchTimestamp,
+  };
+};
+
 const finalizeElectionClosure = async (election) => {
+  await flushMixBatch(election._id);
+  const refreshed = await Election.findById(election._id);
   const ballots = await Ballot.find({ electionId: election._id })
     .sort({ sequenceIndex: 1, createdAt: 1 })
     .lean();
   const hashes = ballots.map((b) => b.ballotHash || sha256Hex(b.receiptCode));
-  election.merkleRoot = computeMerkleRoot(hashes);
-  election.status = 'closed';
-  await election.save();
-  return election;
+  refreshed.merkleRoot = computeMerkleRoot(hashes);
+  refreshed.status = 'closed';
+  await refreshed.save();
+  election.merkleRoot = refreshed.merkleRoot;
+  election.status = refreshed.status;
+  election.ballotSequenceCounter = refreshed.ballotSequenceCounter;
+  election.lastBallotHash = refreshed.lastBallotHash;
+  return refreshed;
 };
 
 exports.requestGovernanceActionV2 = async (req, res) => {
@@ -522,6 +640,17 @@ exports.signBlindTokenV2 = async (req, res) => {
       });
     }
 
+    if (election.eligibleDepartment && election.eligibleDepartment !== 'ALL') {
+      const userDept = String(req.user.department || '').trim().toLowerCase();
+      const targetDept = String(election.eligibleDepartment).trim().toLowerCase();
+      if (!userDept || (!userDept.includes(targetDept) && !targetDept.includes(userDept))) {
+        return res.status(403).json({
+          success: false,
+          message: `Eligibility Restricted: This ballot is exclusively open to ${election.eligibleDepartment} students.`,
+        });
+      }
+    }
+
     let attestationUsed = req.user.deviceAttestationLevel || 'none';
     if (req.user.devicePublicKey) {
       const challengePayload = `${nonce}:${electionId}:${blindedMessageHex}`;
@@ -664,58 +793,87 @@ exports.anonymousCastVoteV2 = async (req, res) => {
       throw err;
     }
 
-    const updatedElection = await Election.findOneAndUpdate(
-      { _id: electionId },
-      { $inc: { ballotSequenceCounter: 1 } },
-      { new: true }
-    );
-
-    const sequenceIndex = updatedElection.ballotSequenceCounter;
-    const prevHash = updatedElection.lastBallotHash || updatedElection.genesisHash || 'GENESIS';
     const receiptCode = generateReceiptCode();
-    const inclusionReceiptHash = sha256Hex(`INCLUSION:${receiptCode}:${tokenHash}:${sequenceIndex}`);
-    const ballotHash = computeBallotHash({
-      electionId,
-      candidateId,
-      inclusionReceiptHash,
-      sequenceIndex,
-      prevHash,
-    });
+    const inclusionReceiptHash = sha256Hex(`INCLUSION:${receiptCode}:${tokenHash}`);
+    const epochMinutes = 5;
+    const epochBucket = String(Math.floor(Date.now() / (epochMinutes * 60 * 1000)));
 
-    await Ballot.create({
+    await PendingMixBallot.create({
       electionId,
       candidateId,
       receiptCode,
-      sequenceIndex,
-      prevHash,
-      ballotHash,
       inclusionReceiptHash,
-      protocolVersion: 'v2-blind-chained',
+      epochBucket,
     });
 
-    const allBallots = await Ballot.find({ electionId }).sort({ sequenceIndex: 1 }).select('ballotHash receiptCode').lean();
-    const allHashes = allBallots.map((b) => b.ballotHash || sha256Hex(b.receiptCode));
-    const merkleRoot = computeMerkleRoot(allHashes);
+    const batchTarget = election.mixBatchSize || 1;
+    const pendingCount = await PendingMixBallot.countDocuments({ electionId });
 
-    await Election.updateOne(
-      { _id: electionId },
-      { $set: { lastBallotHash: ballotHash, merkleRoot } }
-    );
+    if (pendingCount >= batchTarget) {
+      const flushed = await flushMixBatch(electionId);
+      const matchedDoc = flushed.lastBallot;
+      return res.status(200).json({
+        success: true,
+        queuedInMixBatch: false,
+        flushedBatchSize: flushed.flushedCount,
+        mixBatchTarget: batchTarget,
+        message: 'Unlinkable ballot cast, mix-pool shuffled, blind token burned, and chained into cryptographic ledger.',
+        inclusionReceiptHash,
+        receiptCode,
+        sequenceIndex: matchedDoc?.sequenceIndex || null,
+        prevHash: matchedDoc?.prevHash || null,
+        ballotHash: matchedDoc?.ballotHash || null,
+        merkleRoot: flushed.merkleRoot,
+      });
+    }
 
-    return res.status(200).json({
+    return res.status(202).json({
       success: true,
-      message: 'Unlinkable ballot cast, blind token burned, and block chained into cryptographic ledger.',
+      queuedInMixBatch: true,
+      pendingCount,
+      mixBatchTarget: batchTarget,
+      message: 'Ballot sealed into CSPRNG mix-pool buffer; ledger inclusion finalizes when batch threshold is reached or polls close.',
       inclusionReceiptHash,
       receiptCode,
-      sequenceIndex,
-      prevHash,
-      ballotHash,
-      merkleRoot,
     });
   } catch (error) {
     return res.status(500).json({
       success: false,
       message: 'Failed to record anonymous blind-signed ballot.',
+      error: error.message,
+    });
+  }
+};
+
+exports.flushMixBatchV2 = async (req, res) => {
+  try {
+    const electionId = req.params.id;
+    const election = await Election.findById(electionId);
+    if (!election) {
+      return res.status(404).json({ success: false, message: 'Election not found.' });
+    }
+
+    const flushed = await flushMixBatch(electionId);
+    const logEntry = await appendAdminAuditLog({
+      electionId,
+      action: 'MIX_BATCH_FLUSHED',
+      user: req.user,
+      metadata: {
+        flushedCount: flushed.flushedCount,
+        merkleRoot: flushed.merkleRoot || election.merkleRoot,
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      flushedCount: flushed.flushedCount,
+      merkleRoot: flushed.merkleRoot || election.merkleRoot,
+      auditLogHash: logEntry.logHash,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to flush mix batch.',
       error: error.message,
     });
   }
@@ -778,9 +936,23 @@ exports.verifyAuditChainV2 = async (req, res) => {
 
     const computedMerkleRoot = computeMerkleRoot(ballotHashes);
     const merkleRootMatches = !election.merkleRoot || election.merkleRoot === computedMerkleRoot;
-    if (!merkleRootMatches) {
+    const externalRoot = req.query?.externalRoot ? String(req.query.externalRoot).trim().toUpperCase() : null;
+    const externalWitnessMatched = externalRoot ? computedMerkleRoot === externalRoot : null;
+    if (!merkleRootMatches || (externalRoot && !externalWitnessMatched)) {
       ballotChainValid = false;
     }
+
+    const pendingMixPoolCount = await PendingMixBallot.countDocuments({ electionId });
+    const bulletinCore = {
+      electionId: election._id,
+      title: election.title,
+      status: election.status,
+      totalBallots: ballots.length,
+      genesisHash: election.genesisHash,
+      merkleRoot: computedMerkleRoot,
+      publishedAt: new Date().toISOString(),
+    };
+    const witnessMeta = signObserverWitnessBulletin(bulletinCore);
 
     const adminLogs = await AdminAuditLog.find({ electionId }).sort({ sequenceIndex: 1 }).lean();
     let expectedAdminPrev = sha256Hex(`AUDIT-GENESIS:${String(electionId)}`);
@@ -806,6 +978,14 @@ exports.verifyAuditChainV2 = async (req, res) => {
       storedMerkleRoot: election.merkleRoot,
       computedMerkleRoot,
       merkleRootMatches,
+      externalRootSupplied: externalRoot,
+      externalWitnessMatched,
+      pendingMixPoolCount,
+      mixBatchSize: election.mixBatchSize || 1,
+      publicNoticeBulletin: {
+        ...bulletinCore,
+        ...witnessMeta,
+      },
       ballotChainValid,
       tamperedBlockIndex,
       adminLogChainValid,
@@ -929,6 +1109,162 @@ exports.getMerkleInclusionProofV2 = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to build Merkle inclusion proof.',
+      error: error.message,
+    });
+  }
+};
+
+exports.reviewCandidateNominationV2 = async (req, res) => {
+  try {
+    const { id: electionId, candidateId } = req.params;
+    const { nominationStatus, reviewNotes } = req.body;
+
+    if (!['approved', 'rejected', 'pending'].includes(nominationStatus)) {
+      return res.status(400).json({
+        success: false,
+        message: "nominationStatus must be 'approved', 'rejected', or 'pending'.",
+      });
+    }
+
+    const candidate = await Candidate.findOne({ _id: candidateId, electionId });
+    if (!candidate) {
+      return res.status(404).json({ success: false, message: 'Candidate not found in this election.' });
+    }
+
+    candidate.nominationStatus = nominationStatus;
+    candidate.reviewNotes = reviewNotes ? String(reviewNotes).trim() : '';
+    await candidate.save();
+
+    const logEntry = await appendAdminAuditLog({
+      electionId,
+      action: `CANDIDATE_${nominationStatus.toUpperCase()}`,
+      user: req.user,
+      metadata: {
+        candidateId: candidate._id,
+        candidateName: candidate.name,
+        studentId: candidate.studentId,
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Candidate ${candidate.name} marked as ${nominationStatus}.`,
+      candidate,
+      auditLogHash: logEntry.logHash,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to update candidate review status.',
+      error: error.message,
+    });
+  }
+};
+
+exports.submitGrievanceV2 = async (req, res) => {
+  try {
+    const electionId = req.params.id;
+    const { category, description } = req.body;
+
+    if (!description || !String(description).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please describe the electoral grievance or issue.',
+      });
+    }
+
+    const election = await Election.findById(electionId);
+    if (!election) {
+      return res.status(404).json({ success: false, message: 'Election not found.' });
+    }
+
+    const grievance = await Grievance.create({
+      electionId,
+      submittedBy: req.user._id,
+      reporterName: req.user.name,
+      reporterRole: req.user.role,
+      category: ['Campaign Violation', 'Eligibility Dispute', 'Technical Issue', 'Counting Audit'].includes(category)
+        ? category
+        : 'Campaign Violation',
+      description: String(description).trim(),
+      status: 'open',
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Grievance filed with the Election Tribunal.',
+      grievance,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to submit grievance.',
+      error: error.message,
+    });
+  }
+};
+
+exports.listGrievancesV2 = async (req, res) => {
+  try {
+    const electionId = req.params.id;
+    const grievances = await Grievance.find({ electionId }).sort({ createdAt: -1 }).lean();
+    return res.status(200).json({
+      success: true,
+      count: grievances.length,
+      grievances,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch grievances.',
+    });
+  }
+};
+
+exports.resolveGrievanceV2 = async (req, res) => {
+  try {
+    const { id: electionId, grievanceId } = req.params;
+    const { status, resolutionNote } = req.body;
+
+    if (!['under_review', 'resolved', 'dismissed'].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: "status must be 'under_review', 'resolved', or 'dismissed'.",
+      });
+    }
+
+    const grievance = await Grievance.findOne({ _id: grievanceId, electionId });
+    if (!grievance) {
+      return res.status(404).json({ success: false, message: 'Grievance ticket not found.' });
+    }
+
+    grievance.status = status;
+    grievance.resolutionNote = resolutionNote ? String(resolutionNote).trim() : '';
+    grievance.resolvedBy = req.user._id;
+    grievance.resolvedAt = new Date();
+    await grievance.save();
+
+    const logEntry = await appendAdminAuditLog({
+      electionId,
+      action: `TRIBUNAL_RULING_${status.toUpperCase()}`,
+      user: req.user,
+      metadata: {
+        grievanceId: grievance._id,
+        category: grievance.category,
+        resolutionNote: grievance.resolutionNote,
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Grievance marked as ${status}.`,
+      grievance,
+      auditLogHash: logEntry.logHash,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to resolve grievance.',
       error: error.message,
     });
   }
