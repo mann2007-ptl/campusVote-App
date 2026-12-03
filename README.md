@@ -141,12 +141,12 @@ Implemented across [`FaceCameraModal.jsx`](client/src/components/FaceCameraModal
 
 ## Real-World Civic Governance & Institutional Roles
 
-| Role | Passkey (`v2.1` Default) | Permissions & Responsibilities |
+| Role | Passkey Configuration | Permissions & Responsibilities |
 | :--- | :--- | :--- |
 | **Student Voter** (`voter`) | None (DPDP + Face ID) | Join elections matching `eligibleDepartment`, cast 1 blind-signed ballot, file Election Tribunal complaints, verify Merkle proof. |
-| **Candidate** (`candidate`) | `CANDIDATE-NOMINATION-2026` | File official nominations (`nominationStatus: 'pending'`) with slogan, portrait & manifesto; track live tallies. |
-| **Election Commissioner** (`admin`) | `CAMPUS_ADMIN_2026` | Create & schedule elections, configure `allowNota` (`OFFICIAL-NOTA`) and `eligibleDepartment`, approve/reject pending candidates, initiate dual-control transitions, resolve grievances. |
-| **Observer Auditor** (`observer`) | `OBSERVER-AUDIT-2026` | Independent auditor role: co-approves 2-of-N election openings/closures, adjudicates Tribunal grievances, audits SHA-256 chains & signed Merkle bulletins (cannot create elections or edit candidates). |
+| **Candidate** (`candidate`) | Server-configured `CANDIDATE_NOMINATION_KEY` | File official nominations (`nominationStatus: 'pending'`) with slogan, portrait & manifesto; track live tallies. |
+| **Election Commissioner** (`admin`) | Server-configured `ADMIN_SECURITY_KEY` | Create & schedule elections, configure `allowNota` (`OFFICIAL-NOTA`) and `eligibleDepartment`, approve/reject pending candidates, initiate dual-control transitions, resolve grievances. |
+| **Observer Auditor** (`observer`) | Server-configured `OBSERVER_AUDIT_KEY` | Independent auditor role: co-approves 2-of-N election openings/closures, adjudicates Tribunal grievances, audits SHA-256 chains & signed Merkle bulletins (cannot create elections or edit candidates). |
 
 ---
 
@@ -289,9 +289,9 @@ campusvote/
 PORT=5000
 MONGO_URI=mongodb://127.0.0.1:27017/campusvote
 JWT_SECRET=replace_with_strong_random_secret
-ADMIN_SECURITY_KEY=CAMPUS_ADMIN_2026
-CANDIDATE_NOMINATION_KEY=CANDIDATE-NOMINATION-2026
-OBSERVER_AUDIT_KEY=OBSERVER-AUDIT-2026
+ADMIN_SECURITY_KEY=replace_with_private_admin_key
+CANDIDATE_NOMINATION_KEY=replace_with_private_candidate_key
+OBSERVER_AUDIT_KEY=replace_with_private_observer_key
 ```
 
 ### 2. Run Server & Reproducible Security Benchmarks
