@@ -24,16 +24,28 @@ import { FaceCameraModal } from '../components/FaceCameraModal';
 import api, { updateApiUrl, testServerHealth, DEFAULT_BASE_URL, getDynamicBaseUrl, getHostIp } from '../services/api';
 import { enrollDevicePasskey } from '../utils/devicePasskey';
 
+const DEPARTMENTS = [
+  'Computer Science & Engineering',
+  'Information Technology',
+  'Electronics & Comm',
+  'Mechanical Engineering',
+  'Civil Engineering',
+  'Management / BBA',
+];
+
 export default function AuthScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
   const { user, login, register, isLoading: authLoading } = useAuth();
 
   const [mode, setMode] = useState(params.initialMode === 'register' ? 'register' : 'login');
-  const [role, setRole] = useState(params.initialRole === 'admin' ? 'admin' : 'voter');
+  const [role, setRole] = useState(
+    ['admin', 'observer', 'candidate', 'voter'].includes(params.initialRole) ? params.initialRole : 'voter'
+  );
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [studentId, setStudentId] = useState('');
+  const [department, setDepartment] = useState('Computer Science & Engineering');
   const [password, setPassword] = useState('');
   const [adminSecretKey, setAdminSecretKey] = useState('');
   const [loading, setLoading] = useState(false);
@@ -166,6 +178,10 @@ export default function AuthScreen() {
         setError('Please enter the Candidate Nomination Passkey (CANDIDATE-NOMINATION-2026).');
         return;
       }
+      if (role === 'observer' && !adminSecretKey.trim()) {
+        setError('Please enter the Observer Audit Passkey (OBSERVER-AUDIT-2026).');
+        return;
+      }
       if (role === 'voter' && !biometricEnrolled) {
         setError(
           detectedBioType === 'face'
@@ -192,6 +208,7 @@ export default function AuthScreen() {
         name: name.trim(),
         email: cleanEmail,
         studentId: studentId.trim(),
+        department,
         password: cleanPass,
         role,
         adminSecretKey: adminSecretKey.trim(),
@@ -269,23 +286,39 @@ export default function AuthScreen() {
             <BrandLogo size="medium" showTagline={true} />
             <Text style={styles.title}>
               {mode === 'login'
-                ? (role === 'admin' ? 'Election Commission Portal' : role === 'candidate' ? 'Candidate Sign In' : 'Sign In to CampusVote')
-                : (role === 'admin' ? 'Create Commission Identity' : role === 'candidate' ? 'Register Candidate Identity' : 'Create Voter Identity')}
+                ? (role === 'admin'
+                    ? 'Election Commission Portal'
+                    : role === 'observer'
+                    ? 'Observer & Tribunal Portal'
+                    : role === 'candidate'
+                    ? 'Candidate Sign In'
+                    : 'Sign In to CampusVote')
+                : (role === 'admin'
+                    ? 'Create Commission Identity'
+                    : role === 'observer'
+                    ? 'Register Observer Auditor'
+                    : role === 'candidate'
+                    ? 'Register Candidate Identity'
+                    : 'Create Voter Identity')}
             </Text>
             <Text style={styles.subtitle}>
               {mode === 'login'
-                ? (role === 'candidate'
+                ? (role === 'observer'
+                    ? 'Inspect Merkle ledgers, co-approve lifecycle actions & resolve tribunal disputes'
+                    : role === 'candidate'
                     ? 'Access candidate dashboard, manage election manifesto & monitor campaign'
-                    : 'Access secure student voting portal & transparent live counting')
-                : (role === 'candidate'
-                    ? 'Certify student candidacy with official nomination passkey & face biometrics'
-                    : 'Enroll your credentials for tamper-proof college elections')}
+                    : 'Access secure institutional portal & verifiable election ecosystem')
+                : (role === 'observer'
+                    ? 'Independent faculty/student auditor for 2-of-N governance & ledger verification'
+                    : role === 'candidate'
+                    ? 'Certify student candidacy with official nomination passkey & vetting'
+                    : 'Bind your 3D Face ID passkey for zero-knowledge college elections')}
             </Text>
           </View>
 
-          <View style={styles.roleContainer}>
+          <View style={styles.roleGrid}>
             <TouchableOpacity
-              style={[styles.roleTab, role === 'voter' && styles.roleTabActive]}
+              style={[styles.roleGridTab, role === 'voter' && styles.roleTabActive]}
               onPress={() => {
                 setRole('voter');
                 setError('');
@@ -304,7 +337,7 @@ export default function AuthScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.roleTab, role === 'candidate' && styles.roleTabActiveCandidate]}
+              style={[styles.roleGridTab, role === 'candidate' && styles.roleTabActiveCandidate]}
               onPress={() => {
                 setRole('candidate');
                 setError('');
@@ -324,7 +357,7 @@ export default function AuthScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.roleTab, role === 'admin' && styles.roleTabActiveAdmin]}
+              style={[styles.roleGridTab, role === 'admin' && styles.roleTabActiveAdmin]}
               onPress={() => {
                 setRole('admin');
                 setError('');
@@ -339,6 +372,26 @@ export default function AuthScreen() {
               />
               <Text style={[styles.roleText, role === 'admin' && styles.roleTextActiveAdmin]}>
                 Commission
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.roleGridTab, role === 'observer' && styles.roleTabActiveObserver]}
+              onPress={() => {
+                setRole('observer');
+                setError('');
+                if (!adminSecretKey) setAdminSecretKey('OBSERVER-AUDIT-2026');
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              }}
+              activeOpacity={0.8}
+            >
+              <Ionicons
+                name="eye-outline"
+                size={16}
+                color={role === 'observer' ? COLORS.teal : COLORS.textSecondary}
+              />
+              <Text style={[styles.roleText, role === 'observer' && styles.roleTextActiveObserver]}>
+                Observer Auditor
               </Text>
             </TouchableOpacity>
           </View>
@@ -425,6 +478,22 @@ export default function AuthScreen() {
                   />
                 </View>
 
+                <Text style={styles.fieldLabel}>Department / School Eligibility</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.deptScroll}>
+                  {DEPARTMENTS.map((dept) => (
+                    <TouchableOpacity
+                      key={dept}
+                      style={[styles.deptChip, department === dept && styles.deptChipActive]}
+                      onPress={() => setDepartment(dept)}
+                      activeOpacity={0.8}
+                    >
+                      <Text style={[styles.deptChipText, department === dept && styles.deptChipTextActive]}>
+                        {dept}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+
                 {role === 'admin' && (
                   <>
                     <Text style={styles.fieldLabel}>Admin Authorization Passkey</Text>
@@ -437,6 +506,23 @@ export default function AuthScreen() {
                         value={adminSecretKey}
                         onChangeText={setAdminSecretKey}
                         secureTextEntry
+                      />
+                    </View>
+                  </>
+                )}
+
+                {role === 'observer' && (
+                  <>
+                    <Text style={styles.fieldLabel}>Observer Audit Clearance Passkey</Text>
+                    <View style={[styles.inputContainer, styles.observerInputContainer]}>
+                      <Ionicons name="eye-outline" size={18} color={COLORS.teal} style={styles.inputIcon} />
+                      <TextInput
+                        style={styles.textInput}
+                        placeholder="OBSERVER-AUDIT-2026"
+                        placeholderTextColor={COLORS.textMuted}
+                        value={adminSecretKey}
+                        onChangeText={setAdminSecretKey}
+                        autoCapitalize="characters"
                       />
                     </View>
                   </>
@@ -571,6 +657,7 @@ export default function AuthScreen() {
               style={[
                 styles.submitButton,
                 role === 'admin' && styles.submitButtonAdmin,
+                role === 'observer' && styles.submitButtonObserver,
                 role === 'candidate' && styles.submitButtonCandidate,
               ]}
               onPress={handleSubmit}
@@ -583,8 +670,20 @@ export default function AuthScreen() {
                 <>
                   <Text style={styles.submitButtonText}>
                     {mode === 'login'
-                      ? (role === 'admin' ? 'Authorize Commissioner Access' : role === 'candidate' ? 'Sign In as Candidate' : 'Sign In to CampusVote')
-                      : (role === 'admin' ? 'Create Commissioner Account' : role === 'candidate' ? 'Complete Candidate Registration' : 'Complete Voter Registration')}
+                      ? (role === 'admin'
+                          ? 'Authorize Commissioner Access'
+                          : role === 'observer'
+                          ? 'Sign In as Observer Auditor'
+                          : role === 'candidate'
+                          ? 'Sign In as Candidate'
+                          : 'Sign In to CampusVote')
+                      : (role === 'admin'
+                          ? 'Create Commissioner Account'
+                          : role === 'observer'
+                          ? 'Create Observer Auditor Account'
+                          : role === 'candidate'
+                          ? 'Complete Candidate Registration'
+                          : 'Complete Voter Registration')}
                   </Text>
                   <Ionicons name="arrow-forward" size={17} color={COLORS.white} />
                 </>
@@ -672,8 +771,8 @@ export default function AuthScreen() {
         visible={faceModalVisible}
         onClose={() => setFaceModalVisible(false)}
         onSuccess={handleFaceEnrollSuccess}
-        title="Voter Facial Biometric Enrollment"
-        subtitle={`Align face to enroll voter biometrics for ${studentId.trim() || 'student'}`}
+        title="3D Face ID Enrollment"
+        subtitle={`Follow the 3D circular ring prompts for ${studentId.trim() || 'Voter ID'}`}
         mode="enroll"
         studentSeed={studentId.trim() || email.trim() || 'voter'}
       />
@@ -757,6 +856,24 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     paddingHorizontal: 16,
   },
+  roleGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 12,
+  },
+  roleGridTab: {
+    width: '48.8%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 11,
+    borderRadius: 12,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
   roleContainer: {
     flexDirection: 'row',
     backgroundColor: COLORS.surface,
@@ -777,12 +894,51 @@ const styles = StyleSheet.create({
   },
   roleTabActive: {
     backgroundColor: COLORS.tintPrimary,
+    borderColor: COLORS.primary,
   },
   roleTabActiveCandidate: {
     backgroundColor: 'rgba(16, 185, 129, 0.15)',
+    borderColor: COLORS.emeraldDark,
   },
   roleTabActiveAdmin: {
     backgroundColor: COLORS.tintAmber,
+    borderColor: COLORS.amberDark,
+  },
+  roleTabActiveObserver: {
+    backgroundColor: COLORS.tintTeal,
+    borderColor: COLORS.teal,
+  },
+  roleTextActiveObserver: {
+    color: COLORS.teal,
+    fontWeight: '800',
+  },
+  deptScroll: {
+    marginBottom: 12,
+  },
+  deptChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: COLORS.surfaceLight,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginRight: 8,
+  },
+  deptChipActive: {
+    backgroundColor: COLORS.tintPrimary,
+    borderColor: COLORS.primary,
+  },
+  deptChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textSecondary,
+  },
+  deptChipTextActive: {
+    color: COLORS.primary,
+  },
+  observerInputContainer: {
+    borderColor: '#99F6E4',
+    backgroundColor: COLORS.tintTeal,
   },
   roleText: {
     fontSize: 12,
@@ -1003,6 +1159,10 @@ const styles = StyleSheet.create({
   submitButtonAdmin: {
     backgroundColor: COLORS.amberDark,
     shadowColor: COLORS.amberDark,
+  },
+  submitButtonObserver: {
+    backgroundColor: COLORS.teal,
+    shadowColor: COLORS.teal,
   },
   submitButtonCandidate: {
     backgroundColor: COLORS.emeraldDark,
