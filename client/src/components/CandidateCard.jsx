@@ -12,19 +12,33 @@ export const CandidateCard = ({
   onSelect,
   onOpenManifesto,
 }) => {
+  const isNota = Boolean(candidate?.isNota);
+
   return (
-    <View style={[styles.card, isSelected && styles.cardSelected]}>
-      <Image
-        source={{
-          uri: candidate.photoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb',
-        }}
-        style={styles.avatar}
-      />
+    <View style={[styles.card, isNota && styles.cardNota, isSelected && styles.cardSelected]}>
+      {isNota ? (
+        <View style={styles.notaAvatarCircle}>
+          <Ionicons name="hand-left-outline" size={44} color={COLORS.teal} />
+        </View>
+      ) : (
+        <Image
+          source={{
+            uri: candidate.photoUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb',
+          }}
+          style={styles.avatar}
+        />
+      )}
 
       <View style={styles.badgeRow}>
-        <View style={styles.verifiedBadge}>
-          <Ionicons name="checkmark-circle" size={13} color={COLORS.emerald} />
-          <Text style={styles.verifiedBadgeText}>Verified Candidate</Text>
+        <View style={[styles.verifiedBadge, isNota && { backgroundColor: COLORS.tintTeal, borderColor: '#99F6E4' }]}>
+          <Ionicons
+            name={isNota ? 'shield-checkmark' : 'checkmark-circle'}
+            size={13}
+            color={isNota ? COLORS.teal : COLORS.emerald}
+          />
+          <Text style={[styles.verifiedBadgeText, isNota && { color: COLORS.teal }]}>
+            {isNota ? 'Constitutional Abstention' : 'Commission Vetted'}
+          </Text>
         </View>
         {candidate.studentId ? (
           <View style={styles.rollBadge}>
@@ -92,6 +106,21 @@ const styles = StyleSheet.create({
   cardSelected: {
     borderColor: COLORS.primary,
     backgroundColor: COLORS.tintPrimary,
+  },
+  cardNota: {
+    backgroundColor: '#F8FAFC',
+    borderColor: '#99F6E4',
+  },
+  notaAvatarCircle: {
+    width: 110,
+    height: 110,
+    borderRadius: 55,
+    backgroundColor: COLORS.tintTeal,
+    borderWidth: 3,
+    borderColor: '#99F6E4',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 12,
   },
   avatar: {
     width: 110,
