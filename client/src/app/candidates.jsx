@@ -59,10 +59,10 @@ export default function CandidatesScreen() {
 
   const handleProceed = () => {
     if (!selectedCandidate) return;
-    if (user?.role === 'candidate') {
+    if (user?.role === 'candidate' || user?.role === 'observer') {
       Alert.alert(
-        'Candidate Voting Restricted',
-        'Nominated election candidates cannot vote. Only registered student voters are authorized to cast a ballot.'
+        'Ballot Casting Restricted',
+        'Candidates and Independent Observers cannot cast voter ballots. Only certified student voters may vote.'
       );
       return;
     }
@@ -145,11 +145,13 @@ export default function CandidatesScreen() {
               Nomination Phase Active • Voting opens when Commission starts election
             </Text>
           </View>
-        ) : user?.role === 'candidate' ? (
+        ) : user?.role === 'candidate' || user?.role === 'observer' ? (
           <View style={styles.candidateNoticeWrap}>
             <Ionicons name="information-circle" size={17} color="#047857" />
             <Text style={styles.candidateNoticeText}>
-              Candidate Roster View • Candidates cannot cast votes
+              {user?.role === 'observer'
+                ? 'Observer Audit View • Observers inspect roster without voting'
+                : 'Candidate Roster View • Candidates cannot cast votes'}
             </Text>
           </View>
         ) : selectedCandidate ? (
