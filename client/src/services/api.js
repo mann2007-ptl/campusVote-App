@@ -59,12 +59,7 @@ export const getDynamicBaseUrl = () => {
 
 export const DEFAULT_BASE_URL = getDynamicBaseUrl();
 
-const api = axios.create({
-  baseURL: DEFAULT_BASE_URL,
-  timeout: 20000,
-});
-
-api.interceptors.request.use(async (config) => {
+const resolveActiveApiUrl = async () => {
   const dynamicUrl = getDynamicBaseUrl();
   const customUrl = await AsyncStorage.getItem('server_url');
   const isInvalidCustom =
@@ -77,12 +72,36 @@ api.interceptors.request.use(async (config) => {
     customUrl.includes('campusvote-backend.onrender.com');
 
   if (isInvalidCustom) {
-    config.baseURL = dynamicUrl;
-    api.defaults.baseURL = dynamicUrl;
     await AsyncStorage.setItem('server_url', dynamicUrl);
-  } else {
-    config.baseURL = customUrl;
+    return dynamicUrl;
   }
+  return customUrl;
+};
+
+export const getV2RootUrl = async () => {
+  const v1Url = await resolveActiveApiUrl();
+  return `${v1Url.replace(/\/api\/?$/, '')}/api/v2`;
+};
+
+const api = axios.create({
+  baseURL: DEFAULT_BASE_URL,
+  timeout: 20000,
+});
+
+export const apiV2 = axios.create({
+  baseURL: `${DEFAULT_BASE_URL.replace(/\/api\/?$/, '')}/api/v2`,
+  timeout: 25000,
+});
+
+export const anonApiV2 = axios.create({
+  baseURL: `${DEFAULT_BASE_URL.replace(/\/api\/?$/, '')}/api/v2`,
+  timeout: 25000,
+});
+
+api.interceptors.request.use(async (config) => {
+  const activeUrl = await resolveActiveApiUrl();
+  config.baseURL = activeUrl;
+  api.defaults.baseURL = activeUrl;
 
   const token = await AsyncStorage.getItem('token');
   if (token) {
@@ -91,10 +110,47 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
+apiV2.interceptors.request.use(async (config) => {
+  const v2Url = await getV2RootUrl();
+  config.baseURL = v2Url;
+  apiV2.defaults.baseURL = v2Url;
+
+  const token = await AsyncStorage.getItem('token');
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
+anonApiV2.interceptors.request.use(async (config) => {
+  const v2Url = await getV2RootUrl();
+  config.baseURL = v2Url;
+  anonApiV2.defaults.baseURL = v2Url;
+  if (config.headers?.Authorization) {
+    delete config.headers.Authorization;
+  }
+  return config;
+});
+
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
     const originalRequest = error.config;
+    if (error.response?.status === 401 && originalRequest && !originalRequest._refreshTried) {
+      originalRequest._refreshTried = true;
+      const refreshToken = await AsyncStorage.getItem('refresh_token');
+      if (refreshToken) {
+        try {
+          const v2Url = await getV2RootUrl();
+          const refreshRes = await axios.post(`${v2Url}/auth/refresh`, { refreshToken });
+          if (refreshRes.data?.accessToken) {
+            await AsyncStorage.setItem('token', refreshRes.data.accessToken);
+            originalRequest.headers.Authorization = `Bearer ${refreshRes.data.accessToken}`;
+            return api(originalRequest);
+          }
+        } catch {}
+      }
+    }
     if (!error.response && originalRequest && !originalRequest._retried) {
       originalRequest._retried = true;
       const fallbackUrl =
@@ -112,11 +168,37 @@ api.interceptors.response.use(
   }
 );
 
+apiV2.interceptors.response.use(
+  (response) => response,
+  async (error) => {
+    const originalRequest = error.config;
+    if (error.response?.status === 401 && originalRequest && !originalRequest._refreshTried) {
+      originalRequest._refreshTried = true;
+      const refreshToken = await AsyncStorage.getItem('refresh_token');
+      if (refreshToken) {
+        try {
+          const v2Url = await getV2RootUrl();
+          const refreshRes = await axios.post(`${v2Url}/auth/refresh`, { refreshToken });
+          if (refreshRes.data?.accessToken) {
+            await AsyncStorage.setItem('token', refreshRes.data.accessToken);
+            originalRequest.headers.Authorization = `Bearer ${refreshRes.data.accessToken}`;
+            return apiV2(originalRequest);
+          }
+        } catch {}
+      }
+    }
+    return Promise.reject(error);
+  }
+);
+
 export const updateApiUrl = async (newUrl) => {
   const formatted = newUrl.trim().replace(/\/+$/, '');
   const finalUrl = formatted.endsWith('/api') ? formatted : `${formatted}/api`;
   await AsyncStorage.setItem('server_url', finalUrl);
   api.defaults.baseURL = finalUrl;
+  const v2Url = `${finalUrl.replace(/\/api\/?$/, '')}/api/v2`;
+  apiV2.defaults.baseURL = v2Url;
+  anonApiV2.defaults.baseURL = v2Url;
   return finalUrl;
 };
 
@@ -127,7 +209,7 @@ export const testServerHealth = async (customUrl) => {
       : api.defaults.baseURL.replace(/\/api\/?$/, '');
     const res = await axios.get(`${target}/api/health`, { timeout: 4000 });
     if (res.data?.status === 'Operational') {
-      return { success: true, message: `Connected to CampusVote Server (${res.data.app})` };
+      return { success: true, message: `Connected to CampusVote Server (${res.data.app} v${res.data.version || '2.0'})` };
     }
     return { success: false, message: 'Server reached, but status was invalid.' };
   } catch (err) {
