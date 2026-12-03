@@ -163,21 +163,19 @@ export default function CandidateRegisterScreen() {
         photoUrl: photoUrl.trim(),
         manifesto,
         nominationPasskey: nominationPasskey.trim(),
+        pendingReview: true,
       });
 
       if (res.data?.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         Alert.alert(
-          'Candidate Nomination Certified!',
-          `${name.trim()} is officially certified and registered onto the ballot for this election.`,
+          'Nomination Submitted for Commission Vetting!',
+          `${name.trim()} has been filed for Election Commission review. Once approved by a Commissioner, the profile goes live on the official ballot.`,
           [
             {
-              text: 'View Ballot',
+              text: 'Back to Home',
               onPress: () => {
-                router.replace({
-                  pathname: '/candidates',
-                  params: { id: selectedElectionId },
-                });
+                router.replace('/home');
               },
             },
           ]
