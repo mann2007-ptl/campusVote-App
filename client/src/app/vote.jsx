@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -7,13 +7,16 @@ import {
   ActivityIndicator,
   Alert,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import api from '../services/api';
+import { apiV2, anonApiV2 } from '../services/api';
 import { COLORS } from '../constants/colors';
 import { HoldToVoteButton } from '../components/HoldToVoteButton';
 import { BiometricScanModal } from '../components/BiometricScanModal';
 import { useAuth } from '../context/AuthContext';
+import { createBlindedVotePayload, unblindVoteSignature } from '../utils/blindCrypto';
+import { enrollDevicePasskey, getStoredDevicePasskeyInfo, signWithEnrolledDeviceKey } from '../utils/devicePasskey';
 
 export default function VoteScreen() {
   const router = useRouter();
@@ -22,10 +25,35 @@ export default function VoteScreen() {
     useLocalSearchParams();
 
   const [loading, setLoading] = useState(false);
+  const [phaseLabel, setPhaseLabel] = useState('Blinding Ballot Token...');
   const [error, setError] = useState('');
   const [scanVisible, setScanVisible] = useState(false);
+  const [localFaceHash, setLocalFaceHash] = useState(null);
 
-  const handleCastVote = async (bioData) => {
+  useEffect(() => {
+    AsyncStorage.getItem('enrolled_face_hash').then((h) => {
+      if (h) setLocalFaceHash(h);
+    });
+  }, []);
+
+  const ensureLocalKeyBound = async () => {
+    const info = await getStoredDevicePasskeyInfo();
+    if (info.hasPrivateKey && info.devicePublicKey) {
+      return info;
+    }
+    const bundle = await enrollDevicePasskey();
+    try {
+      await apiV2.post('/auth/enroll-device-key', {
+        devicePublicKey: bundle.devicePublicKey,
+        deviceAttestationLevel: bundle.deviceAttestationLevel,
+        dpdpConsentGiven: true,
+        purgeLegacyBiometric: true,
+      });
+    } catch {}
+    return bundle;
+  };
+
+  const handleCastVote = async () => {
     if (user?.role === 'candidate') {
       Alert.alert(
         'Voting Prohibited',
@@ -36,55 +64,83 @@ export default function VoteScreen() {
 
     setLoading(true);
     setError('');
-
-    const verifiedBiometricHash = bioData?.faceBiometricHash || user?.faceBiometricHash;
+    setPhaseLabel('Fetching Election RSA-2048 Public Key...');
 
     try {
-      const res = await api.post(`/elections/${electionId}/vote`, {
-        candidateId,
-        verifiedBiometricHash,
+      await ensureLocalKeyBound();
+
+      const [cryptoRes, blindNonceRes] = await Promise.all([
+        apiV2.get(`/elections/${electionId}/crypto-params`),
+        apiV2.get(`/elections/${electionId}/blind-nonce`),
+      ]);
+
+      const { nHex, eHex } = cryptoRes.data.blindRsaPublic;
+      const blindNonce = blindNonceRes.data.nonce;
+
+      setPhaseLabel('Blinding Voting Token Locally...');
+      const { tokenMessage, blindedMessageHex, rHex } = await createBlindedVotePayload(eHex, nHex);
+
+      setPhaseLabel('Signing Assertion with Device Keystore...');
+      const challengePayload = `${blindNonce}:${electionId}:${blindedMessageHex}`;
+      const deviceSignature = await signWithEnrolledDeviceKey(challengePayload);
+
+      setPhaseLabel('Obtaining Blind Signature from Authority...');
+      const signRes = await apiV2.post(`/elections/${electionId}/blind-sign`, {
+        blindedMessageHex,
+        nonce: blindNonce,
+        deviceSignature,
       });
 
-      if (res.data?.success) {
-        const receiptCode = res.data.receiptCode;
+      const { blindSignatureHex, attestationLevel } = signRes.data;
+
+      setPhaseLabel('Unblinding Token & Preparing Anonymous Cast...');
+      const unblindedSignatureHex = unblindVoteSignature(blindSignatureHex, rHex, nHex);
+
+      const castNonceRes = await anonApiV2.get(`/elections/${electionId}/cast-nonce`);
+      const castNonce = castNonceRes.data.castNonce;
+
+      setPhaseLabel('Sealing Unlinkable Ballot on Hash-Chained Ledger...');
+      const castRes = await anonApiV2.post(`/elections/${electionId}/anonymous-cast`, {
+        candidateId,
+        tokenMessage,
+        unblindedSignatureHex,
+        castNonce,
+      });
+
+      if (castRes.data?.success) {
         router.replace({
           pathname: '/receipt',
           params: {
-            receiptCode,
+            receiptCode: castRes.data.receiptCode,
+            inclusionReceiptHash: castRes.data.inclusionReceiptHash,
+            sequenceIndex: String(castRes.data.sequenceIndex || 1),
+            blockHash: castRes.data.ballotHash || '',
+            merkleRoot: castRes.data.merkleRoot || '',
+            attestationLevel: attestationLevel || 'software-fallback',
             electionId,
-            candidateName,
           },
         });
       } else {
-        setError(res.data?.message || 'Failed to submit vote.');
+        setError(castRes.data?.message || 'Failed to submit vote.');
       }
     } catch (err) {
-      const msg = err.response?.data?.message || 'Vote failed.';
+      const msg = err.response?.data?.message || err.message || 'Vote failed.';
       setError(msg);
-      if (msg.toLowerCase().includes('already voted')) {
+      if (msg.toLowerCase().includes('already') || msg.toLowerCase().includes('duplicate')) {
         Alert.alert(
           'Duplicate Vote Blocked',
-          'You have already cast your official ballot in this election. Each voter is allowed only one vote per election.',
+          'You have already obtained and redeemed your one-time voting token in this election.',
           [
             {
               text: 'View Results',
-              onPress: () =>
-                router.replace({ pathname: '/results', params: { id: electionId } }),
+              onPress: () => router.replace({ pathname: '/results', params: { id: electionId } }),
             },
           ]
         );
-      } else if (msg.toLowerCase().includes('biometric') || msg.toLowerCase().includes('impersonation')) {
-        Alert.alert(
-          'Biometric Verification Mismatch',
-          msg,
-          [{ text: 'Try Again', style: 'default' }]
-        );
-      } else if (err.response?.status === 403) {
-        Alert.alert(
-          'Authorization Notice',
-          msg,
-          [{ text: 'OK', style: 'cancel' }]
-        );
+      } else if (msg.toLowerCase().includes('replay')) {
+        Alert.alert('Replay Attack Blocked', msg);
+      } else if (err.response?.status === 403 || err.response?.status === 409) {
+        Alert.alert('Cryptographic Security Notice', msg);
       } else {
         Alert.alert('Ballot Submission Error', msg);
       }
@@ -97,8 +153,8 @@ export default function VoteScreen() {
     <View style={styles.container}>
       <View style={styles.card}>
         <View style={styles.pillBadge}>
-          <Ionicons name="checkbox-outline" size={14} color={COLORS.primary} />
-          <Text style={styles.pillBadgeText}>Official Ballot Confirmation</Text>
+          <Ionicons name="shield-checkmark-outline" size={14} color={COLORS.primary} />
+          <Text style={styles.pillBadgeText}>Chaum Blind-Signed Ballot Confirmation</Text>
         </View>
 
         <Image
@@ -114,9 +170,9 @@ export default function VoteScreen() {
         <Text style={styles.positionText}>Candidate for {position}</Text>
 
         <View style={styles.privacyNote}>
-          <Ionicons name="shield-checkmark" size={18} color={COLORS.emerald} />
+          <Ionicons name="lock-closed" size={18} color={COLORS.emerald} />
           <Text style={styles.privacyNoteText}>
-            Zero-Knowledge Secret Ballot: Your choice is permanently decoupled from your student roll number and personal identity.
+            True Blind-Signature Decoupling: Your device blinds a random token before auth, unblinds it locally, and casts your vote without your JWT or student ID.
           </Text>
         </View>
       </View>
@@ -132,7 +188,7 @@ export default function VoteScreen() {
         {loading ? (
           <View style={styles.loadingBox}>
             <ActivityIndicator size="large" color={COLORS.primary} />
-            <Text style={styles.loadingText}>Sealing Ballot on Ledger...</Text>
+            <Text style={styles.loadingText}>{phaseLabel}</Text>
           </View>
         ) : (
           <HoldToVoteButton onComplete={() => setScanVisible(true)} disabled={loading} />
@@ -142,12 +198,12 @@ export default function VoteScreen() {
       <BiometricScanModal
         visible={scanVisible}
         onClose={() => setScanVisible(false)}
-        onSuccess={(bioData) => {
+        onSuccess={() => {
           setScanVisible(false);
-          handleCastVote(bioData);
+          handleCastVote();
         }}
         voterName={user?.name}
-        expectedHash={user?.faceBiometricHash}
+        expectedHash={localFaceHash}
         studentSeed={user?.studentId}
       />
     </View>
@@ -187,7 +243,7 @@ const styles = StyleSheet.create({
   },
   pillBadgeText: {
     color: COLORS.primary,
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '800',
   },
   avatar: {
@@ -224,7 +280,7 @@ const styles = StyleSheet.create({
   },
   privacyNoteText: {
     color: COLORS.textSecondary,
-    fontSize: 13.5,
+    fontSize: 13,
     lineHeight: 19,
     flex: 1,
   },
@@ -253,8 +309,9 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     color: COLORS.primary,
-    fontSize: 14.5,
+    fontSize: 14,
     fontWeight: '800',
     marginTop: 10,
+    textAlign: 'center',
   },
 });
