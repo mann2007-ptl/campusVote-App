@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import api from '../services/api';
+import api, { apiV2 } from '../services/api';
 import { COLORS } from '../constants/colors';
 import { ResultBar } from '../components/ResultBar';
 import { ConfettiView } from '../components/ConfettiView';
@@ -19,6 +19,8 @@ export default function ResultsScreen() {
   const { id } = useLocalSearchParams();
 
   const [resultsData, setResultsData] = useState(null);
+  const [auditChain, setAuditChain] = useState(null);
+  const [publicReceipts, setPublicReceipts] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showWinner, setShowWinner] = useState(false);
@@ -26,10 +28,24 @@ export default function ResultsScreen() {
 
   const fetchResults = async () => {
     try {
-      const res = await api.get(`/elections/${id}/results`);
+      const [res, chainRes] = await Promise.all([
+        api.get(`/elections/${id}/results`),
+        apiV2.get(`/elections/${id}/audit-chain`).catch(() => null),
+      ]);
+      if (chainRes?.data?.success) {
+        setAuditChain(chainRes.data);
+      }
       if (res.data?.success) {
         setResultsData(res.data);
         setError('');
+        if (res.data.status === 'closed') {
+          try {
+            const pubRes = await apiV2.get(`/elections/${id}/public-receipts`);
+            if (pubRes.data?.success) {
+              setPublicReceipts(pubRes.data);
+            }
+          } catch {}
+        }
       } else {
         setError(res.data?.message || 'Unable to view results.');
       }
@@ -188,6 +204,58 @@ export default function ResultsScreen() {
             isWinner={showWinner && winner?.id === cand.id}
           />
         ))}
+
+        {auditChain && (
+          <View
+            style={[
+              styles.cryptoAuditCard,
+              auditChain.ballotChainValid ? styles.cryptoAuditIntact : styles.cryptoAuditBroken,
+            ]}
+          >
+            <View style={styles.cryptoAuditHeader}>
+              <Ionicons
+                name={auditChain.ballotChainValid ? 'shield-checkmark' : 'warning'}
+                size={18}
+                color={auditChain.ballotChainValid ? COLORS.emerald : COLORS.rose}
+              />
+              <Text
+                style={[
+                  styles.cryptoAuditTitle,
+                  { color: auditChain.ballotChainValid ? COLORS.emeraldDark : COLORS.rose },
+                ]}
+              >
+                {auditChain.ballotChainValid
+                  ? 'SHA-256 HASH CHAIN & MERKLE ROOT VERIFIED'
+                  : `TAMPER DETECTED AT BLOCK #${auditChain.tamperedBlockIndex ?? '?'}`}
+              </Text>
+            </View>
+            <Text style={styles.cryptoAuditHashText} numberOfLines={1}>
+              Merkle Root: {auditChain.computedMerkleRoot || 'N/A'}
+            </Text>
+            <Text style={styles.cryptoAuditSubText}>
+              Admin Governance Log Chain: {auditChain.adminLogChainValid ? 'INTACT' : 'BROKEN'} • {auditChain.totalBallots} Sealed Blocks
+            </Text>
+          </View>
+        )}
+
+        {publicReceipts && publicReceipts.receipts?.length > 0 && (
+          <View style={styles.bulletinCard}>
+            <Text style={styles.bulletinTitle}>
+              PUBLIC INCLUSION RECEIPT BULLETIN ({publicReceipts.totalPublishedReceipts})
+            </Text>
+            <Text style={styles.bulletinSub}>
+              Verify your personal inclusion hash below without exposing candidate choices:
+            </Text>
+            {publicReceipts.receipts.slice(0, 12).map((r) => (
+              <View key={`${r.sequenceIndex}-${r.inclusionReceiptHash}`} style={styles.bulletinRow}>
+                <Text style={styles.bulletinSeq}>#{r.sequenceIndex}</Text>
+                <Text style={styles.bulletinHash} numberOfLines={1}>
+                  {r.inclusionReceiptHash}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
 
         <TouchableOpacity style={styles.syncBtn} onPress={fetchResults} activeOpacity={0.7}>
           <Ionicons name="refresh" size={15} color={COLORS.primary} />
@@ -472,5 +540,83 @@ const styles = StyleSheet.create({
     color: COLORS.primary,
     fontSize: 14.5,
     fontWeight: '800',
+  },
+  cryptoAuditCard: {
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1.5,
+    marginTop: 14,
+  },
+  cryptoAuditIntact: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#6EE7B7',
+  },
+  cryptoAuditBroken: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FCA5A5',
+  },
+  cryptoAuditHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 6,
+  },
+  cryptoAuditTitle: {
+    fontSize: 12,
+    fontWeight: '900',
+    letterSpacing: 0.4,
+    flex: 1,
+  },
+  cryptoAuditHashText: {
+    fontFamily: 'monospace',
+    fontSize: 11,
+    color: COLORS.text,
+    marginBottom: 4,
+  },
+  cryptoAuditSubText: {
+    fontSize: 11.5,
+    color: COLORS.textSecondary,
+    fontWeight: '600',
+  },
+  bulletinCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginTop: 12,
+  },
+  bulletinTitle: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: COLORS.primary,
+    letterSpacing: 0.5,
+    marginBottom: 4,
+  },
+  bulletinSub: {
+    fontSize: 11.5,
+    color: COLORS.textSecondary,
+    marginBottom: 10,
+  },
+  bulletinRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 5,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  bulletinSeq: {
+    fontFamily: 'monospace',
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.primary,
+    width: 28,
+  },
+  bulletinHash: {
+    fontFamily: 'monospace',
+    fontSize: 11,
+    color: COLORS.text,
+    flex: 1,
   },
 });
