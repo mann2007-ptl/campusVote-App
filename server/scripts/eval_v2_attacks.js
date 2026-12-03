@@ -15,9 +15,13 @@ const {
   modInverse,
   gcdBigInt,
   fullDomainHash,
+  computeBallotHash,
+  computeMerkleRoot,
+  verifyObserverWitnessBulletin,
 } = require('../src/utils/cryptoV2');
 const Ballot = require('../src/models/Ballot');
 const Election = require('../src/models/Election');
+const Participation = require('../src/models/Participation');
 
 const run = async () => {
   const uri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/campusvote_sec_eval_v2';
@@ -32,8 +36,8 @@ const run = async () => {
   const baseV1 = `http://127.0.0.1:${port}/api`;
   const baseV2 = `http://127.0.0.1:${port}/api/v2`;
 
-  const reqJson = async (base, endpoint, method = 'GET', body = null, token = null) => {
-    const headers = { 'Content-Type': 'application/json' };
+  const reqJson = async (base, endpoint, method = 'GET', body = null, token = null, extraHeaders = {}) => {
+    const headers = { 'Content-Type': 'application/json', ...extraHeaders };
     if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`${base}${endpoint}`, {
       method,
@@ -272,14 +276,345 @@ const run = async () => {
     await Ballot.updateOne({ _id: targetBallot._id }, { $set: { candidateId: candBId } });
     const auditAfterTamper = await reqJson(baseV2, `/elections/${electionId}/audit-chain`, 'GET');
 
+    const externalWitnessRoot = auditClean.data.computedMerkleRoot;
+    const observerBulletin = auditClean.data.publicNoticeBulletin;
+    const observerSigValidOnClean = verifyObserverWitnessBulletin(
+      observerBulletin,
+      observerBulletin.witnessSignature,
+      observerBulletin.witnessPublicKeyPem
+    );
+
+    const rebuiltElection = await Election.findById(electionId).lean();
+    const allChainBallots = await Ballot.find({ electionId }).sort({ sequenceIndex: 1 }).lean();
+    let rebuildPrev = rebuiltElection.genesisHash;
+    const rebuiltHashes = [];
+    for (const blk of allChainBallots) {
+      const rebuiltHash = computeBallotHash({
+        electionId: blk.electionId,
+        candidateId: blk.candidateId,
+        inclusionReceiptHash: blk.inclusionReceiptHash,
+        sequenceIndex: blk.sequenceIndex,
+        prevHash: rebuildPrev,
+      });
+      await Ballot.updateOne(
+        { _id: blk._id },
+        { $set: { prevHash: rebuildPrev, ballotHash: rebuiltHash } }
+      );
+      rebuiltHashes.push(rebuiltHash);
+      rebuildPrev = rebuiltHash;
+    }
+    const forgedMerkleRoot = computeMerkleRoot(rebuiltHashes);
+    await Election.updateOne(
+      { _id: electionId },
+      { $set: { lastBallotHash: rebuildPrev, merkleRoot: forgedMerkleRoot } }
+    );
+
+    const auditFullRebuildDbOnly = await reqJson(baseV2, `/elections/${electionId}/audit-chain`, 'GET');
+    const auditFullRebuildWithWitness = await reqJson(
+      baseV2,
+      `/elections/${electionId}/audit-chain?externalRoot=${externalWitnessRoot}`,
+      'GET'
+    );
+
     const pinBurst = [];
     for (let i = 0; i < 15; i++) {
       const r = await reqJson(baseV2, '/elections/join', 'POST', { pin: i === 14 ? electionPin : `BAD${String(i).padStart(3, '0')}` }, v1.data.accessToken);
       pinBurst.push(r.status);
     }
 
+    const obsKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const observerKey = process.env.OBSERVER_AUDIT_KEY || 'OBSERVER-AUDIT-2026';
+    const obsUser = await reqJson(baseV2, '/auth/register', 'POST', {
+      name: 'Independent Observer One',
+      email: 'observer1v2@campus.edu',
+      studentId: 'OBS-V2-01',
+      password: 'Password123!',
+      role: 'observer',
+      department: 'Administrative & Election Cell',
+      academicYear: 'External Auditor',
+      adminSecretKey: observerKey,
+      dpdpConsentGiven: true,
+      deviceAttestationLevel: 'hardware-keystore',
+      devicePublicKey: obsKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+    });
+
+    const mechKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const mechVoter = await reqJson(baseV2, '/auth/register', 'POST', {
+      name: 'Mech Dept Student',
+      email: 'mech1v2@campus.edu',
+      studentId: 'MECH-V2-01',
+      password: 'Password123!',
+      role: 'voter',
+      department: 'Mechanical Engineering',
+      academicYear: '3rd Year',
+      dpdpConsentGiven: true,
+      deviceAttestationLevel: 'hardware-keystore',
+      devicePublicKey: mechKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+    });
+
+    const candUserKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const candKey = process.env.CANDIDATE_NOMINATION_KEY || 'CANDIDATE-NOMINATION-2026';
+    const candUser = await reqJson(baseV2, '/auth/register', 'POST', {
+      name: 'Priya Nominee',
+      email: 'priyav2@campus.edu',
+      studentId: 'CS-CAND-21',
+      password: 'Password123!',
+      role: 'candidate',
+      department: 'Computer Science & Engineering',
+      academicYear: '4th Year',
+      adminSecretKey: candKey,
+      dpdpConsentGiven: true,
+      deviceAttestationLevel: 'software-fallback',
+      devicePublicKey: candUserKeys.publicKey.export({ type: 'spki', format: 'pem' }),
+    });
+
+    const govElRes = await reqJson(
+      baseV2,
+      '/elections',
+      'POST',
+      {
+        title: 'CS Department Council Election',
+        position: 'Department Representative',
+        nominationEndTime: new Date(Date.now() + 3600000).toISOString(),
+        startTime: new Date(Date.now() - 60000).toISOString(),
+        endTime: new Date(Date.now() + 86400000).toISOString(),
+        status: 'nomination',
+        requiredApprovals: 2,
+        eligibleDepartment: 'Computer Science & Engineering',
+        allowNota: true,
+      },
+      a1.data.accessToken
+    );
+    const govElId = govElRes.data.election._id;
+    const govElPin = govElRes.data.election.pin;
+
+    const govDetailsBeforeReview = await reqJson(baseV1, `/elections/${govElId}`, 'GET', null, a1.data.accessToken);
+    const notaCandidatePresent = Boolean(
+      govDetailsBeforeReview.data?.candidates?.some((c) => c.isNota && c.studentId === 'OFFICIAL-NOTA')
+    );
+
+    const pendingNomRes = await reqJson(
+      baseV1,
+      `/elections/${govElId}/nominate-candidate`,
+      'POST',
+      {
+        pin: govElPin,
+        name: 'Priya Nominee',
+        studentId: 'CS-CAND-21',
+        manifesto: 'Transparent lab budgets and 24x7 library Wi-Fi.',
+        nominationPasskey: candKey,
+        pendingReview: true,
+      },
+      candUser.data.accessToken
+    );
+
+    const reviewApproveRes = await reqJson(
+      baseV2,
+      `/elections/${govElId}/candidates/${pendingNomRes.data?.candidate?._id}/review`,
+      'PATCH',
+      {
+        nominationStatus: 'approved',
+        reviewNotes: 'Academic clearance verified by Returning Officer.',
+      },
+      a1.data.accessToken
+    );
+
+    const govOpenProp = await reqJson(
+      baseV2,
+      `/elections/${govElId}/governance/request-action`,
+      'POST',
+      { targetStatus: 'open' },
+      a1.data.accessToken
+    );
+    const observerCoApproveRes = await reqJson(
+      baseV2,
+      `/elections/${govElId}/governance/approve`,
+      'POST',
+      {},
+      obsUser.data.accessToken
+    );
+
+    const mechNonce = await reqJson(baseV2, `/elections/${govElId}/blind-nonce`, 'GET', null, mechVoter.data.accessToken);
+    const mechChallengeSigner = crypto.createSign('SHA256');
+    mechChallengeSigner.update(`${mechNonce.data.nonce}:${govElId}:${fakeBlindHex}`);
+    mechChallengeSigner.end();
+    const mechSig = mechChallengeSigner.sign(mechKeys.privateKey, 'base64');
+    const deptEligibilityBlockRes = await reqJson(
+      baseV2,
+      `/elections/${govElId}/blind-sign`,
+      'POST',
+      {
+        blindedMessageHex: fakeBlindHex,
+        nonce: mechNonce.data.nonce,
+        deviceSignature: mechSig,
+      },
+      mechVoter.data.accessToken
+    );
+
+    const grievanceFileRes = await reqJson(
+      baseV2,
+      `/elections/${govElId}/grievances`,
+      'POST',
+      {
+        category: 'Eligibility Dispute',
+        description: 'Testing formal tribunal docket submission and observer resolution.',
+      },
+      mechVoter.data.accessToken
+    );
+    const grievanceResolveRes = await reqJson(
+      baseV2,
+      `/elections/${govElId}/grievances/${grievanceFileRes.data?.grievance?._id}`,
+      'PATCH',
+      {
+        status: 'resolved',
+        resolutionNote: 'Confirmed department-only scope in Gazette charter.',
+      },
+      obsUser.data.accessToken
+    );
+    const govElAuditChain = await reqJson(baseV2, `/elections/${govElId}/audit-chain`, 'GET');
+
+    clearRateLimiterBuckets();
+
+    const t4ElRes = await reqJson(
+      baseV2,
+      '/elections',
+      'POST',
+      {
+        title: 'T4 Batched Mix-Pool Sandbox Election',
+        position: 'Treasurer',
+        startTime: new Date(Date.now() - 60000).toISOString(),
+        endTime: new Date(Date.now() + 86400000).toISOString(),
+        status: 'open',
+        requiredApprovals: 1,
+        mixBatchSize: 5,
+      },
+      a1.data.accessToken
+    );
+    const t4ElId = t4ElRes.data.election._id;
+    const t4Cand1 = await reqJson(baseV1, `/elections/${t4ElId}/candidates`, 'POST', { name: 'Mix Alpha' }, a1.data.accessToken);
+    const t4Cand2 = await reqJson(baseV1, `/elections/${t4ElId}/candidates`, 'POST', { name: 'Mix Beta' }, a1.data.accessToken);
+    const t4Crypto = await reqJson(baseV2, `/elections/${t4ElId}/crypto-params`, 'GET');
+    const t4N = hexToBigInt(t4Crypto.data.blindRsaPublic.nHex);
+    const t4E = hexToBigInt(t4Crypto.data.blindRsaPublic.eHex);
+
+    const capturedAnonLogs = [];
+    const origConsoleLog = console.log;
+    console.log = (...args) => {
+      const line = args.join(' ');
+      if (line.includes('[EPOCH-MIX]') || line.includes('anonymous-cast')) {
+        capturedAnonLogs.push(line);
+      }
+      origConsoleLog.apply(console, args);
+    };
+
+    const t4BatchVoters = [];
+    for (let i = 0; i < 5; i++) {
+      const kPair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      const reg = await reqJson(baseV2, '/auth/register', 'POST', {
+        name: `T4 Mix Voter ${i + 1}`,
+        email: `t4mix${i}@campus.edu`,
+        studentId: `T4-V2-0${i}`,
+        password: 'Password123!',
+        role: 'voter',
+        dpdpConsentGiven: true,
+        deviceAttestationLevel: 'hardware-keystore',
+        devicePublicKey: kPair.publicKey.export({ type: 'spki', format: 'pem' }),
+      });
+
+      const nonceRes = await reqJson(baseV2, `/elections/${t4ElId}/blind-nonce`, 'GET', null, reg.data.accessToken);
+      const tokenMessage = `CV-MIX-MSG-${crypto.randomBytes(24).toString('hex').toUpperCase()}`;
+      const h = fullDomainHash(tokenMessage, t4Crypto.data.blindRsaPublic.nHex);
+      let r = 0n;
+      do {
+        r = BigInt('0x' + crypto.randomBytes(64).toString('hex')) % t4N;
+      } while (r <= 2n || gcdBigInt(r, t4N) !== 1n);
+
+      const mPrime = (h * modPow(r, t4E, t4N)) % t4N;
+      const blindedMessageHex = bigIntToHex(mPrime);
+
+      const signer = crypto.createSign('SHA256');
+      signer.update(`${nonceRes.data.nonce}:${t4ElId}:${blindedMessageHex}`);
+      signer.end();
+      const deviceSignature = signer.sign(kPair.privateKey, 'base64');
+
+      const simIp = `10.88.0.${i + 10}`;
+      const signRes = await reqJson(
+        baseV2,
+        `/elections/${t4ElId}/blind-sign`,
+        'POST',
+        { blindedMessageHex, nonce: nonceRes.data.nonce, deviceSignature },
+        reg.data.accessToken,
+        { 'X-Forwarded-For': simIp }
+      );
+
+      const sPrime = hexToBigInt(signRes.data.blindSignatureHex);
+      const rInv = modInverse(r, t4N);
+      const unblindedSignatureHex = bigIntToHex((sPrime * rInv) % t4N);
+      const targetCand = i % 2 === 0 ? t4Cand1.data.candidate._id : t4Cand2.data.candidate._id;
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      t4BatchVoters.push({
+        signOrderIndex: i,
+        userId: reg.data.user.id,
+        simIp,
+        targetCand: String(targetCand),
+        tokenMessage,
+        unblindedSignatureHex,
+      });
+    }
+
+    const castOrder = [3, 0, 4, 1, 2];
+    const castStatuses = [];
+    const receiptHashes = [];
+    for (const idx of castOrder) {
+      const item = t4BatchVoters[idx];
+      const cn = await reqJson(baseV2, `/elections/${t4ElId}/cast-nonce`, 'GET', null, null, {
+        'X-Forwarded-For': item.simIp,
+      });
+      const castR = await reqJson(
+        baseV2,
+        `/elections/${t4ElId}/anonymous-cast`,
+        'POST',
+        {
+          candidateId: item.targetCand,
+          tokenMessage: item.tokenMessage,
+          unblindedSignatureHex: item.unblindedSignatureHex,
+          castNonce: cn.data.castNonce,
+        },
+        null,
+        { 'X-Forwarded-For': item.simIp }
+      );
+      castStatuses.push(castR.status);
+      receiptHashes.push(castR.data.inclusionReceiptHash);
+    }
+
+    console.log = origConsoleLog;
+
+    const t4Ballots = await Ballot.find({ electionId: t4ElId }).sort({ sequenceIndex: 1 }).lean();
+    const uniqueTs = new Set(t4Ballots.map((b) => new Date(b.createdAt).toISOString()));
+    const tsValues = t4Ballots.map((b) => new Date(b.createdAt).getTime());
+    const spreadMs = tsValues.length ? Math.max(...tsValues) - Math.min(...tsValues) : null;
+
+    let naiveOrderMatches = 0;
+    for (let i = 0; i < t4BatchVoters.length; i++) {
+      if (t4Ballots[i] && String(t4Ballots[i].candidateId) === t4BatchVoters[i].targetCand) {
+        naiveOrderMatches += 1;
+      }
+    }
+
+    const leakedIpInAnonLogs = capturedAnonLogs.some((line) => line.includes('10.88.0.'));
+    let verifiedMerkleReceipts = 0;
+    for (const rh of receiptHashes) {
+      const pr = await reqJson(baseV2, `/elections/${t4ElId}/merkle-proof/${rh}`, 'GET');
+      if (pr.status === 200 && pr.data.verified === true && Array.isArray(pr.data.proof)) {
+        verifiedMerkleReceipts += 1;
+      }
+    }
+    const t4Audit = await reqJson(baseV2, `/elections/${t4ElId}/audit-chain`, 'GET');
+
     const report = {
-      version: 'v2.0',
+      version: 'v2.1',
+      sandboxSafetyStatement: 'Executed exclusively against isolated sandbox elections with dummy test accounts and zero real biometric data.',
       dpdp_and_token_hygiene: {
         rejectsRegistrationWithoutDpdpConsent: dpdpReject.status === 400,
         serverStoresOrLeaksBiometricHash: Boolean(v1.data.user.faceBiometricHash),
@@ -309,16 +644,47 @@ const run = async () => {
       exp4_hash_chain_and_merkle_tamper_detection: {
         cleanChainValid: auditClean.data.ballotChainValid,
         cleanMerkleMatches: auditClean.data.merkleRootMatches,
+        observerWitnessSignatureValid: observerSigValidOnClean,
         publicReceiptsBlockedWhileOpenStatus: publicReceiptsWhileOpen.status,
         publicReceiptsAfterCloseStatus: publicReceiptsClosed.status,
         merkleInclusionProofDepth: merkleProofBeforeTamper.data.proof?.length,
         tamperedChainValidAfterDbEdit: auditAfterTamper.data.ballotChainValid,
         tamperedBlockIndexDetected: auditAfterTamper.data.tamperedBlockIndex,
         merkleMatchesAfterDbEdit: auditAfterTamper.data.merkleRootMatches,
+        exp4b_fullChainRebuildDbOnlyBlindSpot: auditFullRebuildDbOnly.data.ballotChainValid,
+        exp4b_fullChainRebuildExternalWitnessMatched: auditFullRebuildWithWitness.data.externalWitnessMatched,
+        exp4b_fullChainRebuildBlockedWithExternalWitness: !auditFullRebuildWithWitness.data.ballotChainValid,
       },
       exp5_pin_bruteforce_rate_limit: {
         burst15Statuses: pinBurst,
         rateLimitedWith429: pinBurst.includes(429),
+      },
+      exp6_t4_mix_pool_and_verifiability: {
+        mixBatchTarget: 5,
+        castHttpStatuses4QueuedThen1Flush: castStatuses,
+        flushedBallotCount: t4Ballots.length,
+        uniqueBallotTimestampsAfterFlush: uniqueTs.size,
+        ballotTimestampSpreadMs: spreadMs,
+        naiveSequentialCorrelationChancePoolSize: 5,
+        naiveOrderCandidateMatches: `${naiveOrderMatches}/5`,
+        anonCastIpLogsLeaked: leakedIpInAnonLogs,
+        redactedAnonLogCount: capturedAnonLogs.length,
+        e2eMerkleReceiptsVerified: `${verifiedMerkleReceipts}/5`,
+        t4ChainValid: t4Audit.data.ballotChainValid,
+      },
+      v2_1_governance_and_tribunal: {
+        observerRegisterStatus: obsUser.status,
+        notaCandidateAutoCreated: notaCandidatePresent,
+        pendingNominationStatus: pendingNomRes.data?.candidate?.nominationStatus,
+        vettedApproveStatus: reviewApproveRes.status,
+        vettedFinalStatus: reviewApproveRes.data?.candidate?.nominationStatus,
+        observerCoApproveStatus: observerCoApproveRes.status,
+        observerActivatedElectionStatus: observerCoApproveRes.data?.election?.status,
+        departmentEligibilityBlockStatus: deptEligibilityBlockRes.status,
+        grievanceSubmitStatus: grievanceFileRes.status,
+        observerTribunalResolveStatus: grievanceResolveRes.status,
+        observerTribunalResolvedState: grievanceResolveRes.data?.grievance?.status,
+        govElectionAdminLogChainValid: govElAuditChain.data?.adminLogChainValid,
       },
     };
 
