@@ -22,6 +22,7 @@ import { COLORS } from '../constants/colors';
 import { BrandLogo } from '../components/BrandLogo';
 import { FaceCameraModal } from '../components/FaceCameraModal';
 import api, { updateApiUrl, testServerHealth, DEFAULT_BASE_URL, getDynamicBaseUrl, getHostIp } from '../services/api';
+import { enrollDevicePasskey } from '../utils/devicePasskey';
 
 export default function AuthScreen() {
   const router = useRouter();
@@ -43,6 +44,8 @@ export default function AuthScreen() {
   const [detectedBioType, setDetectedBioType] = useState('face');
   const [faceModalVisible, setFaceModalVisible] = useState(false);
   const [enrolledFaceHash, setEnrolledFaceHash] = useState(null);
+  const [devicePasskey, setDevicePasskey] = useState(null);
+  const [dpdpConsent, setDpdpConsent] = useState(true);
 
   const [settingsModal, setSettingsModal] = useState(false);
   const [serverUrl, setServerUrl] = useState(getDynamicBaseUrl());
@@ -69,22 +72,29 @@ export default function AuthScreen() {
 
   const handleFaceEnrollSuccess = async (bioData) => {
     setFaceModalVisible(false);
-    setBiometricEnrolled(true);
-    setDetectedBioType(bioData?.type || 'face');
-    setEnrolledFaceHash(bioData?.faceBiometricHash || null);
-    if (bioData?.photoUri) {
-      await AsyncStorage.setItem('voter_photo_uri', bioData.photoUri);
+    setEnrollingBio(true);
+    try {
+      const passkey = await enrollDevicePasskey();
+      setDevicePasskey(passkey);
+      setBiometricEnrolled(true);
+      setDetectedBioType(bioData?.type || 'face');
+      setEnrolledFaceHash(bioData?.faceBiometricHash || null);
+      if (bioData?.photoUri) {
+        await AsyncStorage.setItem('voter_photo_uri', bioData.photoUri);
+      }
+      if (bioData?.base64) {
+        await AsyncStorage.setItem('enrolled_face_base64', bioData.base64);
+      }
+      if (bioData?.faceBiometricHash) {
+        await AsyncStorage.setItem('enrolled_face_hash', bioData.faceBiometricHash);
+      }
+      Alert.alert(
+        'Device Passkey Bound Successfully',
+        `Local liveness verified (${passkey.deviceAttestationLevel}). An ECDSA P-256 passkey has been sealed in Android Keystore — zero biometric templates are uploaded to the server.`
+      );
+    } finally {
+      setEnrollingBio(false);
     }
-    if (bioData?.base64) {
-      await AsyncStorage.setItem('enrolled_face_base64', bioData.base64);
-    }
-    if (bioData?.faceBiometricHash) {
-      await AsyncStorage.setItem('enrolled_face_hash', bioData.faceBiometricHash);
-    }
-    Alert.alert(
-      'Face ID Enrolled Successfully',
-      'Your face profile is now securely bound to this voter ID for tamper-proof voting.'
-    );
   };
 
   useEffect(() => {
@@ -159,9 +169,13 @@ export default function AuthScreen() {
       if (role === 'voter' && !biometricEnrolled) {
         setError(
           detectedBioType === 'face'
-            ? 'Please scan your Face ID below to complete enrollment.'
-            : 'Please scan your Fingerprint below to complete enrollment.'
+            ? 'Please scan your Face ID below to bind your device passkey.'
+            : 'Please scan your Fingerprint below to bind your device passkey.'
         );
+        return;
+      }
+      if (!dpdpConsent) {
+        setError('DPDP Act 2023 Consent Required: Please accept the privacy consent notice below.');
         return;
       }
     }
@@ -169,6 +183,11 @@ export default function AuthScreen() {
     setLoading(true);
     let res;
     if (mode === 'register') {
+      let activeKey = devicePasskey;
+      if (!activeKey) {
+        activeKey = await enrollDevicePasskey();
+        setDevicePasskey(activeKey);
+      }
       res = await register({
         name: name.trim(),
         email: cleanEmail,
@@ -176,9 +195,9 @@ export default function AuthScreen() {
         password: cleanPass,
         role,
         adminSecretKey: adminSecretKey.trim(),
-        biometricsEnrolled: biometricEnrolled,
-        biometricType: biometricEnrolled ? detectedBioType : 'none',
-        faceBiometricHash: enrolledFaceHash,
+        devicePublicKey: activeKey?.devicePublicKey || null,
+        deviceAttestationLevel: activeKey?.deviceAttestationLevel || 'software-fallback',
+        dpdpConsentGiven: dpdpConsent,
       });
     } else {
       res = await login(cleanEmail, cleanPass);
@@ -485,21 +504,21 @@ export default function AuthScreen() {
                     <View style={styles.bioBadgeRow}>
                       <Text style={styles.bioEnrollTitle}>
                         {biometricEnrolled
-                          ? (detectedBioType === 'face' ? 'Face ID Enrolled & Linked' : 'Fingerprint Enrolled & Linked')
-                          : (detectedBioType === 'face' ? 'Face Recognition (Default)' : 'Fingerprint Scan (Face ID Unavailable)')}
+                          ? 'Device Passkey Bound (ECDSA P-256)'
+                          : 'On-Device Biometric Passkey'}
                       </Text>
                       <View style={[styles.bioMiniBadge, biometricEnrolled ? styles.bioMiniBadgeSuccess : styles.bioMiniBadgePending]}>
                         <Text style={[styles.bioMiniBadgeText, biometricEnrolled ? styles.bioMiniBadgeTextSuccess : styles.bioMiniBadgeTextPending]}>
-                          {biometricEnrolled ? 'ENROLLED' : (detectedBioType === 'face' ? 'FACE ID' : 'FINGERPRINT')}
+                          {biometricEnrolled
+                            ? (devicePasskey?.deviceAttestationLevel === 'hardware-keystore' ? 'TEE KEYSTORE' : 'FALLBACK KEY')
+                            : 'ZERO UPLOAD'}
                         </Text>
                       </View>
                     </View>
                     <Text style={styles.bioEnrollSubtitle}>
                       {biometricEnrolled
-                        ? `${detectedBioType === 'face' ? 'Face recognition' : 'Fingerprint'} profile bound to ${studentId.trim() || 'voter ID'}.`
-                        : (detectedBioType === 'face'
-                            ? 'Scan your face now to lock your ballot permissions to this device.'
-                            : 'Face recognition not detected on this phone. Use fingerprint to lock ballot permissions.')}
+                        ? `Private signing key sealed on-device for ${studentId.trim() || 'voter ID'}. Zero face vectors stored on server.`
+                        : 'Verify liveness locally to bind an ECDSA P-256 passkey inside Android Keystore. No face data leaves your phone.'}
                     </Text>
                   </View>
                 </View>
@@ -520,14 +539,32 @@ export default function AuthScreen() {
                         color={biometricEnrolled ? COLORS.emeraldDark : COLORS.white}
                       />
                       <Text style={[styles.bioScanActionBtnText, biometricEnrolled && styles.bioScanActionBtnTextSuccess]}>
-                        {biometricEnrolled
-                          ? (detectedBioType === 'face' ? 'Re-scan Face ID' : 'Re-scan Fingerprint')
-                          : (detectedBioType === 'face' ? 'Scan Face to Enroll' : 'Scan Fingerprint to Enroll')}
+                        {biometricEnrolled ? 'Re-bind Device Passkey' : 'Verify & Bind Device Passkey'}
                       </Text>
                     </>
                   )}
                 </TouchableOpacity>
               </View>
+            )}
+
+            {mode === 'register' && (
+              <TouchableOpacity
+                style={[styles.dpdpConsentCard, dpdpConsent && styles.dpdpConsentCardActive]}
+                onPress={() => setDpdpConsent(!dpdpConsent)}
+                activeOpacity={0.85}
+              >
+                <Ionicons
+                  name={dpdpConsent ? 'checkbox' : 'square-outline'}
+                  size={20}
+                  color={dpdpConsent ? COLORS.primary : COLORS.textSecondary}
+                />
+                <View style={styles.dpdpConsentTextWrap}>
+                  <Text style={styles.dpdpConsentTitle}>DPDP Act 2023 Informed Privacy Consent</Text>
+                  <Text style={styles.dpdpConsentDesc}>
+                    I consent to CampusVote binding an anonymous device public key to my Roll Number strictly for election eligibility. Zero raw facial data is transmitted or stored on the server.
+                  </Text>
+                </View>
+              </TouchableOpacity>
             )}
 
             <TouchableOpacity
@@ -1099,5 +1136,34 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: COLORS.white,
+  },
+  dpdpConsentCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 14,
+  },
+  dpdpConsentCardActive: {
+    backgroundColor: '#EEF2FF',
+    borderColor: '#C7D2FE',
+  },
+  dpdpConsentTextWrap: {
+    flex: 1,
+  },
+  dpdpConsentTitle: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: COLORS.text,
+    marginBottom: 3,
+  },
+  dpdpConsentDesc: {
+    fontSize: 11.5,
+    color: COLORS.textSecondary,
+    lineHeight: 16,
   },
 });
