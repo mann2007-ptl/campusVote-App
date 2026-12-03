@@ -93,8 +93,10 @@ export default function VoteScreen() {
 
       const { blindSignatureHex, attestationLevel } = signRes.data;
 
-      setPhaseLabel('Unblinding Token & Preparing Anonymous Cast...');
+      setPhaseLabel('Unblinding Token & Randomizing Cast Window...');
       const unblindedSignatureHex = unblindVoteSignature(blindSignatureHex, rHex, nHex);
+      const jitterMs = 800 + Math.floor(Math.random() * 1400);
+      await new Promise((resolve) => setTimeout(resolve, jitterMs));
 
       const castNonceRes = await anonApiV2.get(`/elections/${electionId}/cast-nonce`);
       const castNonce = castNonceRes.data.castNonce;
@@ -113,8 +115,8 @@ export default function VoteScreen() {
           params: {
             receiptCode: castRes.data.receiptCode,
             inclusionReceiptHash: castRes.data.inclusionReceiptHash,
-            sequenceIndex: String(castRes.data.sequenceIndex || 1),
-            blockHash: castRes.data.ballotHash || '',
+            sequenceIndex: String(castRes.data.sequenceIndex || (castRes.data.queuedInMixBatch ? 'QUEUED' : 1)),
+            blockHash: castRes.data.ballotHash || (castRes.data.queuedInMixBatch ? 'MIX-POOL-PENDING' : ''),
             merkleRoot: castRes.data.merkleRoot || '',
             attestationLevel: attestationLevel || 'software-fallback',
             electionId,
@@ -172,7 +174,7 @@ export default function VoteScreen() {
         <View style={styles.privacyNote}>
           <Ionicons name="lock-closed" size={18} color={COLORS.emerald} />
           <Text style={styles.privacyNoteText}>
-            True Blind-Signature Decoupling: Your device blinds a random token before auth, unblinds it locally, and casts your vote without your JWT or student ID.
+            Irreversible Secret Ballot Warning: Hold below and pass 3D Face ID to seal this choice via an unlinkable Chaum RSA-2048 blind token. Your vote cannot be changed once submitted.
           </Text>
         </View>
       </View>
