@@ -22,6 +22,30 @@ const ballotSchema = new mongoose.Schema(
       trim: true,
       index: true,
     },
+    sequenceIndex: {
+      type: Number,
+      default: 0,
+      index: true,
+    },
+    prevHash: {
+      type: String,
+      default: 'GENESIS',
+    },
+    ballotHash: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    inclusionReceiptHash: {
+      type: String,
+      default: null,
+      index: true,
+    },
+    protocolVersion: {
+      type: String,
+      enum: ['v1', 'v2-blind-chained'],
+      default: 'v1',
+    },
   },
   {
     timestamps: true,
