@@ -43,6 +43,31 @@ const userSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    devicePublicKey: {
+      type: String,
+      default: null,
+    },
+    deviceAttestationLevel: {
+      type: String,
+      enum: ['hardware-keystore', 'software-fallback', 'legacy-biometric', 'none'],
+      default: 'none',
+    },
+    dpdpConsentGiven: {
+      type: Boolean,
+      default: false,
+    },
+    dpdpConsentTimestamp: {
+      type: Date,
+      default: null,
+    },
+    biometricPurgedAt: {
+      type: Date,
+      default: null,
+    },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
   },
   {
     timestamps: true,
