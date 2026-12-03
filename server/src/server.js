@@ -24,7 +24,16 @@ const createApp = () => {
   app.use(express.urlencoded({ extended: true }));
 
   app.use((req, res, next) => {
-    console.log(`[${new Date().toLocaleTimeString()}] ${req.method} ${req.originalUrl}`);
+    const isAnonChannel =
+      req.originalUrl.includes('/anonymous-cast') ||
+      req.originalUrl.includes('/cast-nonce');
+    if (isAnonChannel) {
+      delete req.headers['x-forwarded-for'];
+      delete req.headers['x-real-ip'];
+      console.log(`[EPOCH-MIX] ${req.method} /api/v2/elections/[REDACTED]/anon-channel`);
+    } else {
+      console.log(`[${new Date().toLocaleTimeString()}] ${req.method} ${req.originalUrl}`);
+    }
     next();
   });
 
