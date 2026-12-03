@@ -7,18 +7,15 @@ import {
   ScrollView,
   TextInput,
   Modal,
-  Platform,
-  Dimensions,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import Haptics from '../utils/haptics';
 import { useAuth } from '../context/AuthContext';
 import { COLORS } from '../constants/colors';
 import { BrandLogo } from '../components/BrandLogo';
-import api, { updateApiUrl, testServerHealth, getDynamicBaseUrl } from '../services/api';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import { updateApiUrl, testServerHealth, getDynamicBaseUrl } from '../services/api';
 
 export default function WelcomeScreen() {
   const router = useRouter();
@@ -63,130 +60,160 @@ export default function WelcomeScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.topBar}>
-          <View style={styles.campusBadge}>
-            <View style={styles.statusDot} />
-            <Text style={styles.campusBadgeText}>OFFICIAL UNIVERSITY PORTAL</Text>
+        <LinearGradient
+          colors={['#0F172A', '#1E1B4B', '#312E81']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.heroBanner}
+        >
+          <View style={styles.topBar}>
+            <View style={styles.campusBadge}>
+              <View style={styles.statusDot} />
+              <Text style={styles.campusBadgeText}>INSTITUTIONAL CIVIC GOVERNANCE v2.1</Text>
+            </View>
+
+            <TouchableOpacity
+              style={styles.settingsIconBtn}
+              onPress={() => {
+                setSettingsModal(true);
+                handleTestPing();
+              }}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="settings-outline" size={16} color="#E2E8F0" />
+            </TouchableOpacity>
           </View>
 
-          <TouchableOpacity
-            style={styles.settingsIconBtn}
-            onPress={() => {
-              setSettingsModal(true);
-              handleTestPing();
-            }}
-            activeOpacity={0.7}
-          >
-            <Ionicons name="settings-outline" size={16} color={COLORS.textSecondary} />
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.heroSection}>
-          <BrandLogo size="large" showTagline={true} />
-
-          <Text style={styles.heroHeading}>Next-Gen Campus Democracy</Text>
-          <Text style={styles.heroDescription}>
-            The high-integrity student election ecosystem engineered with front-camera biometric verification, cryptographic digital voter cards, and live audit-grade ballot counting.
-          </Text>
-        </View>
-
-        <View style={styles.featuresContainer}>
-          <View style={styles.featureCard}>
-            <View style={[styles.featureIconWrap, { backgroundColor: '#EEF2FF' }]}>
-              <Ionicons name="scan-outline" size={24} color={COLORS.primary} />
+          <View style={styles.heroInner}>
+            <View style={styles.logoFrame}>
+              <BrandLogo size="large" showTagline={false} />
             </View>
-            <View style={styles.featureTextCol}>
-              <View style={styles.featureHeaderRow}>
-                <Text style={styles.featureTitle}>Live Face ID Biometrics</Text>
-                <View style={styles.featurePill}>
-                  <Text style={styles.featurePillText}>468 LANDMARKS</Text>
-                </View>
+            <Text style={styles.heroHeading}>Verifiable Campus Elections</Text>
+            <Text style={styles.heroDescription}>
+              Built with Google ML Kit 3D Face ID, Chaum RSA-2048 blind signatures, hash-chained Merkle ledgers, and dual-control tribunal governance.
+            </Text>
+
+            <View style={styles.heroStatRow}>
+              <View style={styles.heroStatPill}>
+                <Ionicons name="shield-checkmark" size={13} color="#34D399" />
+                <Text style={styles.heroStatText}>Zero Server Biometrics</Text>
               </View>
-              <Text style={styles.featureDesc}>
-                Front camera facial mesh analysis authenticates authentic student identity before casting ballots, preventing proxy or duplicate voting.
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.featureCard}>
-            <View style={[styles.featureIconWrap, { backgroundColor: '#ECFDF5' }]}>
-              <Ionicons name="card-outline" size={24} color="#10B981" />
-            </View>
-            <View style={styles.featureTextCol}>
-              <View style={styles.featureHeaderRow}>
-                <Text style={styles.featureTitle}>Digital Voter ID Smartcard</Text>
-                <View style={[styles.featurePill, { backgroundColor: '#D1FAE5' }]}>
-                  <Text style={[styles.featurePillText, { color: '#047857' }]}>3D FLIP PASS</Text>
-                </View>
+              <View style={styles.heroStatPill}>
+                <Ionicons name="lock-closed" size={13} color="#38BDF8" />
+                <Text style={styles.heroStatText}>DPDP 2023 Compliant</Text>
               </View>
-              <Text style={styles.featureDesc}>
-                Interactive cryptographic smartcard complete with student roll credentials, tamper-proof barcode, and commissioner security seal.
-              </Text>
             </View>
           </View>
+        </LinearGradient>
 
-          <View style={styles.featureCard}>
-            <View style={[styles.featureIconWrap, { backgroundColor: '#F0FDF4' }]}>
-              <Ionicons name="qr-code-outline" size={24} color="#16A34A" />
-            </View>
-            <View style={styles.featureTextCol}>
-              <View style={styles.featureHeaderRow}>
-                <Text style={styles.featureTitle}>Instant QR Voting Booth</Text>
-                <View style={[styles.featurePill, { backgroundColor: '#DCFCE7' }]}>
-                  <Text style={[styles.featurePillText, { color: '#15803D' }]}>1-SEC ENTRY</Text>
-                </View>
+        <View style={styles.bodyContent}>
+          <Text style={styles.sectionKicker}>FOUR-TIER DEMOCRATIC ARCHITECTURE</Text>
+          <View style={styles.rolesGrid}>
+            <TouchableOpacity
+              style={[styles.roleMiniCard, { borderColor: '#C7D2FE' }]}
+              onPress={() => navigateToAuth('register', 'voter')}
+              activeOpacity={0.8}
+            >
+              <View style={[styles.roleMiniIcon, { backgroundColor: COLORS.tintPrimary }]}>
+                <Ionicons name="school" size={18} color={COLORS.primary} />
               </View>
-              <Text style={styles.featureDesc}>
-                Scan your classroom election QR code to instantly bypass manual codes and enter the secure voting chamber.
-              </Text>
-            </View>
-          </View>
+              <Text style={styles.roleMiniTitle}>Student Voter</Text>
+              <Text style={styles.roleMiniSub}>3D Face ID, secret ballot & Merkle proof</Text>
+            </TouchableOpacity>
 
-          <View style={styles.featureCard}>
-            <View style={[styles.featureIconWrap, { backgroundColor: '#FEF3C7' }]}>
-              <Ionicons name="bar-chart-outline" size={24} color="#D97706" />
-            </View>
-            <View style={styles.featureTextCol}>
-              <View style={styles.featureHeaderRow}>
-                <Text style={styles.featureTitle}>Live Turnout & Results</Text>
-                <View style={[styles.featurePill, { backgroundColor: '#FDE68A' }]}>
-                  <Text style={[styles.featurePillText, { color: '#B45309' }]}>REAL-TIME</Text>
-                </View>
+            <TouchableOpacity
+              style={[styles.roleMiniCard, { borderColor: '#A7F3D0' }]}
+              onPress={() => navigateToAuth('register', 'candidate')}
+              activeOpacity={0.8}
+            >
+              <View style={[styles.roleMiniIcon, { backgroundColor: COLORS.tintEmerald }]}>
+                <Ionicons name="ribbon" size={18} color={COLORS.emeraldDark} />
               </View>
-              <Text style={styles.featureDesc}>
-                Democratic turnout meter, automated vote counting, suspense countdown, and immutable receipt verification ledger.
-              </Text>
+              <Text style={styles.roleMiniTitle}>Candidate</Text>
+              <Text style={styles.roleMiniSub}>File vetted papers & manifesto</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.roleMiniCard, { borderColor: '#FDE68A' }]}
+              onPress={() => navigateToAuth('login', 'admin')}
+              activeOpacity={0.8}
+            >
+              <View style={[styles.roleMiniIcon, { backgroundColor: COLORS.tintAmber }]}>
+                <Ionicons name="shield-checkmark" size={18} color={COLORS.amberDark} />
+              </View>
+              <Text style={styles.roleMiniTitle}>Commissioner</Text>
+              <Text style={styles.roleMiniSub}>Schedule polls, vet candidates & seal</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.roleMiniCard, { borderColor: '#99F6E4' }]}
+              onPress={() => navigateToAuth('login', 'observer')}
+              activeOpacity={0.8}
+            >
+              <View style={[styles.roleMiniIcon, { backgroundColor: COLORS.tintTeal }]}>
+                <Ionicons name="eye" size={18} color={COLORS.teal} />
+              </View>
+              <Text style={styles.roleMiniTitle}>Observer Auditor</Text>
+              <Text style={styles.roleMiniSub}>Co-approve phases & resolve disputes</Text>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={styles.sectionKicker}>CORE SECURITY GUARANTEES</Text>
+          <View style={styles.featuresContainer}>
+            <View style={styles.featureCard}>
+              <View style={[styles.featureIconWrap, { backgroundColor: '#EEF2FF' }]}>
+                <Ionicons name="scan-outline" size={22} color={COLORS.primary} />
+              </View>
+              <View style={styles.featureTextCol}>
+                <View style={styles.featureHeaderRow}>
+                  <Text style={styles.featureTitle}>ML Kit 3D Face ID Ring</Text>
+                  <View style={styles.featurePill}>
+                    <Text style={styles.featurePillText}>ACTIVE LIVENESS</Text>
+                  </View>
+                </View>
+                <Text style={styles.featureDesc}>
+                  Guided head-turn and blink verification matches on-device facial geometry with ECDSA P-256 hardware key assertions.
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.featureCard}>
+              <View style={[styles.featureIconWrap, { backgroundColor: '#ECFDF5' }]}>
+                <Ionicons name="git-network-outline" size={22} color={COLORS.emeraldDark} />
+              </View>
+              <View style={styles.featureTextCol}>
+                <View style={styles.featureHeaderRow}>
+                  <Text style={styles.featureTitle}>Blind Tokens & Merkle Proofs</Text>
+                  <View style={[styles.featurePill, { backgroundColor: '#D1FAE5' }]}>
+                    <Text style={[styles.featurePillText, { color: '#047857' }]}>UNLINKABLE</Text>
+                  </View>
+                </View>
+                <Text style={styles.featureDesc}>
+                  Chaum blind signatures decouple identity from ballot choice while SHA-256 hash chaining exposes any DB tampering.
+                </Text>
+              </View>
             </View>
           </View>
-        </View>
 
-        <View style={styles.actionsSection}>
-          <TouchableOpacity
-            style={styles.primaryActionBtn}
-            onPress={() => navigateToAuth('register', 'voter')}
-            activeOpacity={0.85}
-          >
-            <Text style={styles.primaryActionBtnText}>Enter Portal & Register</Text>
-            <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
-          </TouchableOpacity>
+          <View style={styles.actionsSection}>
+            <TouchableOpacity
+              style={styles.primaryActionBtn}
+              onPress={() => navigateToAuth('register', 'voter')}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.primaryActionBtnText}>Register Student Identity</Text>
+              <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
+            </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.secondaryActionBtn}
-            onPress={() => navigateToAuth('login', 'voter')}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="log-in-outline" size={18} color={COLORS.primary} />
-            <Text style={styles.secondaryActionBtnText}>Sign In to Existing Account</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.commissionerLinkBtn}
-            onPress={() => navigateToAuth('login', 'admin')}
-            activeOpacity={0.7}
-          >
-            <Ionicons name="key-outline" size={14} color={COLORS.amberDark} />
-            <Text style={styles.commissionerLinkText}>Election Commissioner Desk Login</Text>
-          </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.secondaryActionBtn}
+              onPress={() => navigateToAuth('login', 'voter')}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="log-in-outline" size={18} color={COLORS.primary} />
+              <Text style={styles.secondaryActionBtnText}>Sign In to Existing Account</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </ScrollView>
 
@@ -209,7 +236,7 @@ export default function WelcomeScreen() {
             </View>
 
             <Text style={styles.modalDesc}>
-              CampusVote automatically detects your computer's local Wi-Fi IP address. You can adjust the endpoint if needed.
+              CampusVote connects to your cloud Render instance automatically. You may override the API URL for local testing.
             </Text>
 
             <Text style={styles.modalInputLabel}>API Base URL</Text>
@@ -273,91 +300,174 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.background,
   },
   scrollContent: {
+    paddingBottom: 42,
+  },
+  heroBanner: {
+    paddingTop: 52,
+    paddingBottom: 28,
     paddingHorizontal: 22,
-    paddingTop: 48,
-    paddingBottom: 40,
+    borderBottomLeftRadius: 30,
+    borderBottomRightRadius: 30,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.18,
+    shadowRadius: 18,
+    elevation: 8,
   },
   topBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 24,
+    marginBottom: 22,
   },
   campusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    backgroundColor: '#EEF2FF',
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 20,
     borderWidth: 1,
-    borderColor: '#C7D2FE',
+    borderColor: 'rgba(255, 255, 255, 0.18)',
   },
   statusDot: {
     width: 7,
     height: 7,
     borderRadius: 3.5,
-    backgroundColor: COLORS.emerald,
+    backgroundColor: '#34D399',
   },
   campusBadgeText: {
-    color: COLORS.primary,
-    fontSize: 11,
+    color: '#F8FAFC',
+    fontSize: 10,
     fontWeight: '800',
-    letterSpacing: 0.8,
+    letterSpacing: 0.7,
   },
   settingsIconBtn: {
     width: 36,
     height: 36,
-    borderRadius: 18,
-    backgroundColor: COLORS.surface,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
   },
-  heroSection: {
+  heroInner: {
     alignItems: 'center',
-    marginBottom: 28,
+  },
+  logoFrame: {
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 22,
+    marginBottom: 16,
   },
   heroHeading: {
-    fontSize: 26,
+    color: '#FFFFFF',
+    fontSize: 27,
     fontWeight: '900',
-    color: COLORS.textPrimary,
     textAlign: 'center',
-    marginTop: 18,
+    letterSpacing: -0.6,
     marginBottom: 8,
   },
   heroDescription: {
-    fontSize: 14.5,
-    color: COLORS.textSecondary,
+    color: '#CBD5E1',
+    fontSize: 13.5,
     textAlign: 'center',
-    lineHeight: 22,
+    lineHeight: 20,
     paddingHorizontal: 8,
+    marginBottom: 16,
+  },
+  heroStatRow: {
+    flexDirection: 'row',
+    gap: 10,
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+  },
+  heroStatPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    borderWidth: 1,
+    borderColor: 'rgba(148, 163, 184, 0.25)',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+  heroStatText: {
+    color: '#E2E8F0',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  bodyContent: {
+    paddingHorizontal: 20,
+    paddingTop: 22,
+  },
+  sectionKicker: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.textSecondary,
+    letterSpacing: 0.9,
+    marginBottom: 10,
+    marginLeft: 2,
+  },
+  rolesGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 22,
+  },
+  roleMiniCard: {
+    width: '48.4%',
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    padding: 13,
+    borderWidth: 1.5,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  roleMiniIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  roleMiniTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.text,
+    marginBottom: 2,
+  },
+  roleMiniSub: {
+    fontSize: 11.5,
+    color: COLORS.textSecondary,
+    lineHeight: 15,
   },
   featuresContainer: {
-    gap: 12,
-    marginBottom: 28,
+    gap: 10,
+    marginBottom: 24,
   },
   featureCard: {
     flexDirection: 'row',
-    alignItems: 'center',
     backgroundColor: COLORS.surface,
-    borderRadius: 18,
-    padding: 16,
+    borderRadius: 16,
+    padding: 14,
     borderWidth: 1,
     borderColor: COLORS.border,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
-    elevation: 2,
-    gap: 14,
+    gap: 12,
+    alignItems: 'flex-start',
   },
   featureIconWrap: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -369,52 +479,50 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 4,
+    gap: 6,
   },
   featureTitle: {
     fontSize: 14.5,
     fontWeight: '800',
-    color: COLORS.textPrimary,
+    color: COLORS.text,
   },
   featurePill: {
-    backgroundColor: '#EEF2FF',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+    backgroundColor: COLORS.tintPrimary,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
     borderRadius: 6,
   },
   featurePillText: {
-    fontSize: 9,
+    fontSize: 9.5,
     fontWeight: '800',
     color: COLORS.primary,
-    letterSpacing: 0.5,
   },
   featureDesc: {
     fontSize: 12.5,
     color: COLORS.textSecondary,
-    lineHeight: 17,
+    lineHeight: 18,
   },
   actionsSection: {
-    gap: 12,
-    alignItems: 'center',
+    gap: 10,
   },
   primaryActionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: 8,
     backgroundColor: COLORS.primary,
-    width: '100%',
     paddingVertical: 15,
-    borderRadius: 16,
+    borderRadius: 14,
     shadowColor: COLORS.primary,
-    shadowOffset: { width: 0, height: 4 },
+    shadowOffset: { width: 0, height: 5 },
     shadowOpacity: 0.28,
-    shadowRadius: 8,
+    shadowRadius: 10,
     elevation: 4,
   },
   primaryActionBtnText: {
-    fontSize: 16,
-    fontWeight: '800',
     color: '#FFFFFF',
+    fontSize: 15.5,
+    fontWeight: '800',
   },
   secondaryActionBtn: {
     flexDirection: 'row',
@@ -422,36 +530,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
     backgroundColor: COLORS.surface,
-    width: '100%',
     paddingVertical: 14,
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1.5,
     borderColor: COLORS.border,
   },
   secondaryActionBtnText: {
+    color: COLORS.primary,
     fontSize: 15,
     fontWeight: '800',
-    color: COLORS.textPrimary,
-  },
-  commissionerLinkBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 4,
-    paddingVertical: 6,
-    paddingHorizontal: 10,
-  },
-  commissionerLinkText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: COLORS.amberDark,
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: 22,
+    padding: 20,
   },
   modalCard: {
     width: '100%',
@@ -460,11 +554,6 @@ const styles = StyleSheet.create({
     padding: 20,
     borderWidth: 1,
     borderColor: COLORS.border,
-    shadowColor: '#000000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 14,
-    elevation: 6,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -478,36 +567,42 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   modalTitle: {
-    fontSize: 16.5,
+    fontSize: 16,
     fontWeight: '800',
     color: COLORS.text,
   },
   modalCloseBtn: {
-    padding: 4,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: COLORS.surfaceLight,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   modalDesc: {
-    fontSize: 13,
+    fontSize: 12.5,
     color: COLORS.textSecondary,
-    lineHeight: 18,
     marginBottom: 14,
+    lineHeight: 18,
   },
   modalInputLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.text,
+    fontSize: 11,
+    fontWeight: '800',
+    color: COLORS.textSecondary,
     marginBottom: 6,
+    textTransform: 'uppercase',
   },
   modalInputWrap: {
     backgroundColor: COLORS.surfaceLight,
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: COLORS.border,
     paddingHorizontal: 12,
-    marginBottom: 12,
+    marginBottom: 14,
   },
   modalInput: {
-    paddingVertical: 10,
-    fontSize: 14,
+    height: 44,
+    fontSize: 13.5,
     color: COLORS.text,
     fontFamily: 'monospace',
   },
@@ -516,7 +611,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     padding: 10,
-    borderRadius: 8,
+    borderRadius: 10,
     marginBottom: 14,
   },
   pingSuccess: {
@@ -531,7 +626,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   pingTextSuccess: {
-    color: COLORS.emerald,
+    color: COLORS.emeraldDark,
   },
   pingTextFail: {
     color: COLORS.rose,
@@ -546,14 +641,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 11,
-    borderRadius: 10,
+    paddingVertical: 12,
+    borderRadius: 12,
     backgroundColor: COLORS.surfaceLight,
-    borderWidth: 1,
-    borderColor: COLORS.border,
   },
   modalCancelBtnText: {
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
     color: COLORS.textSecondary,
   },
@@ -561,13 +654,13 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 11,
-    borderRadius: 10,
+    paddingVertical: 12,
+    borderRadius: 12,
     backgroundColor: COLORS.primary,
   },
   modalSaveBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 13.5,
+    fontWeight: '800',
     color: COLORS.white,
   },
 });
