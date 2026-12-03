@@ -14,7 +14,7 @@ import {
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import Haptics from '../utils/haptics';
-import api from '../services/api';
+import api, { apiV2 } from '../services/api';
 import { COLORS } from '../constants/colors';
 import { RoomQrModal } from '../components/RoomQrModal';
 import { useAuth } from '../context/AuthContext';
@@ -47,6 +47,12 @@ export default function AdminScreen() {
   const [position, setPosition] = useState('');
   const [description, setDescription] = useState('');
   const [scheduleDays, setScheduleDays] = useState(2);
+  const [requiredApprovals, setRequiredApprovals] = useState(2);
+  const [allowSoftwareFallback, setAllowSoftwareFallback] = useState(true);
+
+  const [chainModalVisible, setChainModalVisible] = useState(false);
+  const [chainAuditLoading, setChainAuditLoading] = useState(false);
+  const [chainAuditData, setChainAuditData] = useState(null);
 
   const [candidateModal, setCandidateModal] = useState(false);
   const [targetElectionId, setTargetElectionId] = useState('');
@@ -90,21 +96,26 @@ export default function AdminScreen() {
       const end = new Date(start.getTime() + 1000 * 60 * 60 * 24 * 7);
       const initialStatus = scheduleDays > 0 ? 'nomination' : 'open';
 
-      const res = await api.post('/elections', {
+      const res = await apiV2.post('/elections', {
         title,
         position,
         description,
         startTime: start,
         endTime: end,
         status: initialStatus,
+        requiredApprovals,
+        allowSoftwareFallback,
       });
 
       if (res.data?.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         const scheduleNote = scheduleDays > 0
-          ? `Candidate Nomination Stage active for ${scheduleDays} days.\n\nVoting Scheduled to open on: ${start.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
+          ? `Candidate Nomination Stage active for ${scheduleDays} days.`
           : 'Voting is live immediately for all registered student voters.';
-        Alert.alert('Election Deployed!', `Room PIN: ${res.data.election.pin}\n\n${scheduleNote}`);
+        Alert.alert(
+          'Cryptographic v2 Election Deployed!',
+          `Room PIN: ${res.data.election.pin}\nGovernance: ${requiredApprovals === 2 ? '2-of-N Dual-Control' : 'Single Admin'}\n\n${scheduleNote}`
+        );
         setCreateModal(false);
         setTitle('');
         setPosition('');
@@ -144,6 +155,59 @@ export default function AdminScreen() {
     }
   };
 
+  const executeGovernanceRequest = async (electionId, targetStatus, titleText, pin) => {
+    try {
+      const res = await apiV2.post(`/elections/${electionId}/governance/request-action`, { targetStatus });
+      if (res.data?.success) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        if (res.data.pendingCoApproval) {
+          Alert.alert(
+            'Dual-Control Proposal Logged',
+            `Proposal to set "${titleText}" to ${targetStatus.toUpperCase()} is recorded in the hash-chained Audit Log.\n\nA 2nd Commissioner must tap "Co-Approve" to execute.`
+          );
+        } else {
+          Alert.alert(
+            'Governance Action Executed',
+            `Election "${titleText}" (${pin}) is now ${targetStatus.toUpperCase()}.`
+          );
+        }
+        fetchAdminElections();
+      }
+    } catch (err) {
+      Alert.alert('Governance Action Failed', err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleCoApproveGovernance = async (election) => {
+    try {
+      const res = await apiV2.post(`/elections/${election._id}/governance/approve`);
+      if (res.data?.success) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        Alert.alert('Dual-Control Approved!', res.data.message || 'Election status updated.');
+        fetchAdminElections();
+      }
+    } catch (err) {
+      Alert.alert('Co-Approval Blocked', err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleOpenChainAudit = async (election) => {
+    setChainModalVisible(true);
+    setChainAuditLoading(true);
+    setChainAuditData(null);
+    try {
+      const res = await apiV2.get(`/elections/${election._id}/audit-chain`);
+      if (res.data?.success) {
+        setChainAuditData({ ...res.data, title: election.title });
+      }
+    } catch (err) {
+      Alert.alert('Audit Chain Error', err.response?.data?.message || err.message);
+      setChainModalVisible(false);
+    } finally {
+      setChainAuditLoading(false);
+    }
+  };
+
   const handleToggleStatus = (election) => {
     const electionId = election._id;
     const currentStatus = election.status;
@@ -153,79 +217,37 @@ export default function AdminScreen() {
     if (currentStatus === 'nomination' || currentStatus === 'draft') {
       Alert.alert(
         'Open Live Voting?',
-        `Opening voting for "${title}" will close candidate filings and allow all registered student voters to verify their Face ID and cast ballots.\n\nRoom PIN: ${pin}`,
+        `Request transition to LIVE VOTING for "${title}" (PIN: ${pin}). Dual-Control elections require a 2nd Commissioner co-signature.`,
         [
           { text: 'Cancel', style: 'cancel' },
           {
-            text: 'Open Voting Now',
-            onPress: async () => {
-              try {
-                const res = await api.patch(`/elections/${electionId}/status`, { status: 'open' });
-                if (res.data?.success) {
-                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                  Alert.alert(
-                    'Voting is Now Live!',
-                    `Election "${title}" is officially live for voting.\n\nRoom PIN: ${pin}\n\nRegistered student voters can now cast ballots with live Face ID.`
-                  );
-                  fetchAdminElections();
-                }
-              } catch (err) {
-                Alert.alert('Status Update Failed', err.response?.data?.message || err.message);
-              }
-            },
+            text: 'Proceed',
+            onPress: () => executeGovernanceRequest(electionId, 'open', title, pin),
           },
         ]
       );
     } else if (currentStatus === 'open') {
       Alert.alert(
-        'Close Voting & Seal Ballots?',
-        `Are you sure you want to officially close voting for "${title}"?\n\nThe cryptographic ballot box will be locked. No further votes will be accepted, and official certified election results and declared winners will be published.`,
+        'Close Voting & Seal Merkle Root?',
+        `Request closing "${title}" and finalizing the SHA-256 Merkle root + public receipt bulletin.`,
         [
           { text: 'Keep Voting Open', style: 'cancel' },
           {
-            text: 'Close & Seal Ballots',
+            text: 'Close & Seal',
             style: 'destructive',
-            onPress: async () => {
-              try {
-                const res = await api.patch(`/elections/${electionId}/status`, { status: 'closed' });
-                if (res.data?.success) {
-                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                  Alert.alert(
-                    'Voting Concluded & Sealed',
-                    `Voting for "${title}" has officially closed.\n\nBallots are permanently locked on the cryptographic audit ledger. Official election results and winners are now available for viewing.`
-                  );
-                  fetchAdminElections();
-                }
-              } catch (err) {
-                Alert.alert('Status Update Failed', err.response?.data?.message || err.message);
-              }
-            },
+            onPress: () => executeGovernanceRequest(electionId, 'closed', title, pin),
           },
         ]
       );
     } else {
       Alert.alert(
         'Re-open Candidate Nomination?',
-        `Re-opening "${title}" will set the election back to Candidate Nomination Stage so new candidates can file papers.`,
+        `Request setting "${title}" back to Candidate Nomination Stage.`,
         [
           { text: 'Cancel', style: 'cancel' },
           {
-            text: 'Re-open Nomination',
-            onPress: async () => {
-              try {
-                const res = await api.patch(`/elections/${electionId}/status`, { status: 'nomination' });
-                if (res.data?.success) {
-                  Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                  Alert.alert(
-                    'Nomination Stage Re-opened',
-                    `Election "${title}" is now back in Candidate Nomination Stage.`
-                  );
-                  fetchAdminElections();
-                }
-              } catch (err) {
-                Alert.alert('Status Update Failed', err.response?.data?.message || err.message);
-              }
-            },
+            text: 'Request Re-open',
+            onPress: () => executeGovernanceRequest(electionId, 'nomination', title, pin),
           },
         ]
       );
@@ -449,6 +471,24 @@ export default function AdminScreen() {
                 </Text>
               </View>
 
+              {item.governancePolicy?.pendingAction?.targetStatus ? (
+                <View style={styles.pendingGovBanner}>
+                  <View style={styles.pendingGovInfo}>
+                    <Ionicons name="people-circle-outline" size={16} color="#92400E" />
+                    <Text style={styles.pendingGovText}>
+                      Pending Dual-Control: Set "{item.governancePolicy.pendingAction.targetStatus.toUpperCase()}" ({item.governancePolicy.pendingAction.approvals?.length || 1}/{item.governancePolicy.requiredApprovals || 2} signed)
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.coApproveBtn}
+                    onPress={() => handleCoApproveGovernance(item)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.coApproveBtnText}>Co-Approve</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+
               {item.candidates && item.candidates.length > 0 ? (
                 <View style={styles.adminCandListWrap}>
                   <Text style={styles.adminCandListLabel}>
@@ -503,6 +543,15 @@ export default function AdminScreen() {
                 >
                   <Ionicons name="bar-chart-outline" size={14} color={COLORS.white} />
                   <Text style={styles.viewResultsText}>Results</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.chainAuditBtn}
+                  onPress={() => handleOpenChainAudit(item)}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="git-branch-outline" size={14} color="#0F172A" />
+                  <Text style={styles.chainAuditBtnText}>Chain Audit</Text>
                 </TouchableOpacity>
 
                 {!isOpen && (
@@ -569,6 +618,44 @@ export default function AdminScreen() {
                   activeOpacity={0.8}
                 >
                   <Text style={[styles.scheduleChipText, scheduleDays === opt.days && styles.scheduleChipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={styles.inputLabel}>COMMISSIONER GOVERNANCE THRESHOLD</Text>
+            <View style={styles.scheduleChipsRow}>
+              {[
+                { val: 2, label: '2-of-N Dual Control (Research)' },
+                { val: 1, label: '1-Admin Instant (Demo)' },
+              ].map((opt) => (
+                <TouchableOpacity
+                  key={opt.val}
+                  style={[styles.scheduleChip, requiredApprovals === opt.val && styles.scheduleChipActive]}
+                  onPress={() => setRequiredApprovals(opt.val)}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.scheduleChipText, requiredApprovals === opt.val && styles.scheduleChipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <Text style={styles.inputLabel}>DEVICE ATTESTATION POLICY</Text>
+            <View style={styles.scheduleChipsRow}>
+              {[
+                { val: true, label: 'Allow Legacy Software Fallback' },
+                { val: false, label: 'Hardware Keystore Strict' },
+              ].map((opt) => (
+                <TouchableOpacity
+                  key={String(opt.val)}
+                  style={[styles.scheduleChip, allowSoftwareFallback === opt.val && styles.scheduleChipActive]}
+                  onPress={() => setAllowSoftwareFallback(opt.val)}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.scheduleChipText, allowSoftwareFallback === opt.val && styles.scheduleChipTextActive]}>
                     {opt.label}
                   </Text>
                 </TouchableOpacity>
@@ -671,6 +758,68 @@ export default function AdminScreen() {
         electionTitle={selectedQrElection?.title}
         roomPin={selectedQrElection?.pin}
       />
+
+      <Modal visible={chainModalVisible} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '85%' }]}>
+            <Text style={styles.modalTitle}>Cryptographic Audit &amp; Logs</Text>
+            {chainAuditLoading ? (
+              <ActivityIndicator size="large" color={COLORS.primary} style={{ marginVertical: 24 }} />
+            ) : chainAuditData ? (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                <Text style={styles.auditModalSub}>{chainAuditData.title}</Text>
+                <View
+                  style={[
+                    styles.chainStatusPill,
+                    chainAuditData.ballotChainValid ? styles.chainStatusOk : styles.chainStatusBad,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.chainStatusPillText,
+                      { color: chainAuditData.ballotChainValid ? COLORS.emeraldDark : COLORS.rose },
+                    ]}
+                  >
+                    {chainAuditData.ballotChainValid
+                      ? `BALLOT HASH CHAIN INTACT (${chainAuditData.totalBallots} BLOCKS)`
+                      : `TAMPER DETECTED AT BLOCK #${chainAuditData.tamperedBlockIndex ?? '?'}`}
+                  </Text>
+                </View>
+
+                <Text style={styles.inputLabel}>GENESIS HASH</Text>
+                <Text style={styles.monoBlockText}>{chainAuditData.genesisHash || 'N/A'}</Text>
+
+                <Text style={styles.inputLabel}>COMPUTED MERKLE ROOT</Text>
+                <Text style={styles.monoBlockText}>{chainAuditData.computedMerkleRoot || 'N/A'}</Text>
+
+                <Text style={styles.inputLabel}>
+                  APPEND-ONLY ADMIN GOVERNANCE LOGS ({chainAuditData.adminLogChainValid ? 'VERIFIED' : 'BROKEN'})
+                </Text>
+                {(chainAuditData.adminLogs || []).map((log) => (
+                  <View key={log.sequenceIndex} style={styles.adminLogEntry}>
+                    <Text style={styles.adminLogAction}>
+                      #{log.sequenceIndex} • {log.action}
+                    </Text>
+                    <Text style={styles.adminLogMeta}>
+                      By {log.actorName} ({log.actorRole})
+                    </Text>
+                    <Text style={styles.monoBlockText} numberOfLines={1}>
+                      Hash: {log.logHash}
+                    </Text>
+                  </View>
+                ))}
+              </ScrollView>
+            ) : null}
+
+            <TouchableOpacity
+              style={[styles.modalSubmitBtn, { marginTop: 14, flex: 0 }]}
+              onPress={() => setChainModalVisible(false)}
+            >
+              <Text style={styles.modalSubmitText}>Close Audit Inspector</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1286,5 +1435,107 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: COLORS.textSecondary,
+  },
+  pendingGovBanner: {
+    backgroundColor: '#FEF3C7',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  pendingGovInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  pendingGovText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#92400E',
+    flex: 1,
+  },
+  coApproveBtn: {
+    backgroundColor: '#D97706',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  coApproveBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  chainAuditBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    backgroundColor: '#E2E8F0',
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+  },
+  chainAuditBtnText: {
+    color: '#0F172A',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  auditModalSub: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: COLORS.text,
+    marginBottom: 10,
+  },
+  chainStatusPill: {
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  chainStatusOk: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#6EE7B7',
+  },
+  chainStatusBad: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FCA5A5',
+  },
+  chainStatusPillText: {
+    fontSize: 11.5,
+    fontWeight: '900',
+    letterSpacing: 0.4,
+  },
+  monoBlockText: {
+    fontFamily: 'monospace',
+    fontSize: 11,
+    color: COLORS.text,
+    backgroundColor: COLORS.surfaceLight,
+    padding: 8,
+    borderRadius: 8,
+    marginBottom: 10,
+  },
+  adminLogEntry: {
+    backgroundColor: COLORS.surfaceLight,
+    borderRadius: 10,
+    padding: 9,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  adminLogAction: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.primary,
+  },
+  adminLogMeta: {
+    fontSize: 11.5,
+    color: COLORS.textSecondary,
+    marginBottom: 4,
   },
 });
