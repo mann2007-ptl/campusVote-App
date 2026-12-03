@@ -189,6 +189,80 @@ const verifyDeviceAssertionSignature = (publicKeyPem, challengePayload, signatur
   }
 };
 
+const csprngShuffle = (items = []) => {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+};
+
+let cachedObserverWitnessKeys = null;
+const getObserverWitnessKeypair = () => {
+  if (process.env.OBSERVER_WITNESS_PRIVATE_KEY && process.env.OBSERVER_WITNESS_PUBLIC_KEY) {
+    return {
+      privateKey: process.env.OBSERVER_WITNESS_PRIVATE_KEY,
+      publicKey: process.env.OBSERVER_WITNESS_PUBLIC_KEY,
+    };
+  }
+  if (!cachedObserverWitnessKeys) {
+    cachedObserverWitnessKeys = crypto.generateKeyPairSync('ec', {
+      namedCurve: 'prime256v1',
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+  }
+  return cachedObserverWitnessKeys;
+};
+
+const signObserverWitnessBulletin = (bulletinObj) => {
+  const { privateKey, publicKey } = getObserverWitnessKeypair();
+  const canonicalPayload = JSON.stringify({
+    electionId: String(bulletinObj.electionId),
+    title: String(bulletinObj.title || ''),
+    status: String(bulletinObj.status || ''),
+    totalBallots: Number(bulletinObj.totalBallots || 0),
+    genesisHash: String(bulletinObj.genesisHash || ''),
+    merkleRoot: String(bulletinObj.merkleRoot || ''),
+    publishedAt: String(bulletinObj.publishedAt || ''),
+  });
+  const signer = crypto.createSign('SHA256');
+  signer.update(canonicalPayload);
+  signer.end();
+  const witnessSignature = signer.sign(privateKey, 'base64');
+  const publicKeyFingerprint = sha256Hex(publicKey).slice(0, 16);
+  return {
+    canonicalPayload,
+    witnessSignature,
+    witnessPublicKeyPem: publicKey,
+    witnessPublicKeyFingerprint: publicKeyFingerprint,
+  };
+};
+
+const verifyObserverWitnessBulletin = (bulletinObj, witnessSignature, witnessPublicKeyPem) => {
+  if (!bulletinObj || !witnessSignature || !witnessPublicKeyPem) return false;
+  try {
+    const canonicalPayload = JSON.stringify({
+      electionId: String(bulletinObj.electionId),
+      title: String(bulletinObj.title || ''),
+      status: String(bulletinObj.status || ''),
+      totalBallots: Number(bulletinObj.totalBallots || 0),
+      genesisHash: String(bulletinObj.genesisHash || ''),
+      merkleRoot: String(bulletinObj.merkleRoot || ''),
+      publishedAt: String(bulletinObj.publishedAt || ''),
+    });
+    const verifier = crypto.createVerify('SHA256');
+    verifier.update(canonicalPayload);
+    verifier.end();
+    return verifier.verify(witnessPublicKeyPem, witnessSignature, 'base64');
+  } catch {
+    return false;
+  }
+};
+
 module.exports = {
   sha256Hex,
   bigIntToHex,
@@ -204,4 +278,7 @@ module.exports = {
   computeMerkleRoot,
   buildMerkleProof,
   verifyDeviceAssertionSignature,
+  csprngShuffle,
+  signObserverWitnessBulletin,
+  verifyObserverWitnessBulletin,
 };
