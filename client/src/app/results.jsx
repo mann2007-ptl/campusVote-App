@@ -175,11 +175,19 @@ export default function ResultsScreen() {
             <View style={styles.trophyWrap}>
               <Ionicons name="trophy" size={28} color={COLORS.amber} />
             </View>
-            <Text style={styles.winnerBadge}>ELECTED WINNER</Text>
-            <Text style={styles.winnerName}>
-              {winner ? winner.name : isTie ? 'Election Tied' : 'No Winner'}
+            <Text style={styles.winnerBadge}>
+              {resultsData?.notaWon ? 'DEMOCRATIC ABSTENTION OUTCOME' : 'ELECTED WINNER'}
             </Text>
-            {winner && (
+            <Text style={styles.winnerName}>
+              {resultsData?.notaWon
+                ? 'NOTA Majority (Re-open Nominations)'
+                : winner
+                ? winner.name
+                : isTie
+                ? 'Election Tied'
+                : 'No Winner'}
+            </Text>
+            {winner && !resultsData?.notaWon && (
               <Text style={styles.winnerVotes}>
                 Won with {winner.votes} votes ({winner.percentage}% of total ballots)
               </Text>
