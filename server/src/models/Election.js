@@ -42,6 +42,43 @@ const electionSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    blindRsaPublic: {
+      nHex: { type: String, default: null },
+      eHex: { type: String, default: null },
+    },
+    blindRsaPrivateD: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    genesisHash: {
+      type: String,
+      default: null,
+    },
+    lastBallotHash: {
+      type: String,
+      default: null,
+    },
+    merkleRoot: {
+      type: String,
+      default: null,
+    },
+    ballotSequenceCounter: {
+      type: Number,
+      default: 0,
+    },
+    attestationPolicy: {
+      allowSoftwareFallback: { type: Boolean, default: true },
+    },
+    governancePolicy: {
+      requiredApprovals: { type: Number, default: 2, min: 1, max: 3 },
+      pendingAction: {
+        targetStatus: { type: String, enum: ['nomination', 'open', 'closed', null], default: null },
+        requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+        requestedAt: { type: Date, default: null },
+        approvals: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+      },
+    },
   },
   {
     timestamps: true,
