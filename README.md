@@ -163,17 +163,17 @@ Implemented across [`FaceCameraModal.jsx`](client/src/components/FaceCameraModal
 
 ## Adversarial Security Evaluation (`v1.0` vs. `v2.1`)
 
-All experiments were executed exclusively on isolated sandbox databases (`campusvote_sec_eval` and `campusvote_sec_eval_v2`) using dummy test accounts and zero real biometric data. Full methodology and step-by-step reproduction instructions are in [**CampusVote_Security_Evaluation_v2.1.pdf**](docs/CampusVote_Security_Evaluation_v2.1.pdf).
+All experiments were executed exclusively on isolated local sandbox databases (`campusvote_sec_eval` and `campusvote_sec_eval_v2`) using synthetic dummy accounts and zero real biometric data. Complete **Related Work (18 citations)**, step-by-step reproduction instructions, and `K = 5` scaling analysis are published in [**CampusVote_Security_Evaluation_v2.1.pdf**](docs/CampusVote_Security_Evaluation_v2.1.pdf).
 
-| Experiment | Attack / Property | `v1.0` Baseline Measured | `v2.1` Hardened Measured | Outcome |
+| Experiment | Attack / Property | `v1.0` Baseline (Sandbox) | `v2.1` Hardened (Sandbox) | Sandbox Result |
 | :--- | :--- | :--- | :--- | :--- |
-| **Exp 1** | Duplicate Vote / Double-Spend (`T1`) | `200` then `403` (unique user index only) | `200` blind cast; dup sign `403`; token double-spend `403` | **BLOCKED** |
-| **Exp 2** | HTTP Request Replay (`T1`) | `403` via `userId` side-effect only (no nonce) | `409` atomic `VoteNonce` consumed pre-check | **MITIGATED** |
-| **Exp 3** | Modified Client / Biometric Bypass (`T2`) | **`200 OK`** (`faceBiometricHash` leaked on login; receipt `CV-840C-807A`) | **`403 Forbidden`** (zero server hash; forged ECDSA blocked) | **ELIMINATED** |
-| **Exp 4a** | Single-Row DB Ballot Tampering (`T3`) | Tally altered `2:0 -> 1:1`; receipt `verified: true` | `ballotChainValid: false`, Block `#1` flagged, Merkle mismatch | **DETECTED** |
-| **Exp 4b** | Full-Chain DB Rebuild + Root Rewrite (`T3`) | Unprotected (no Merkle root) | DB-only audit passes blindly; `?externalRoot` flags `false` | **CAUGHT** |
-| **Exp 5** | 15x PIN Brute-Force Burst (`T1`) | `14x 404` + `200` (`rateLimited: false`) | `10x 404` + `5x 429` (`rateLimitedWith429: true`) | **THROTTLED** |
-| **Exp 6 / T4** | Timing/IP Correlation & E2E Verifiability (`K=5`, `T4`) | `5` timestamps (`56 ms` max), **`5/5` (100%)** linked, JWT+IP coupled | `[202x4,200]` &rarr; **`1` timestamp (`0 ms`)**, `0` IPs leaked, **`5/5` Merkle verified** | **DECOUPLED** |
+| **Exp 1** | Duplicate Vote / Double-Spend (`T1`) | `200` then `403` (user index only) | `200` blind cast; dup sign `403`; token double-spend `403` | **Blocked in sandbox** |
+| **Exp 2** | HTTP Request Replay (`T1`) | `403` via `userId` side-effect only (no nonce) | `409` atomic `VoteNonce` consumed pre-check | **Blocked in sandbox** |
+| **Exp 3** | Modified Client / Biometric Bypass (`T2`) | `200 OK` (`faceBiometricHash` leaked on login; `CV-840C-807A`) | `403 Forbidden` (zero server hash; forged ECDSA blocked) | **Blocked in sandbox** |
+| **Exp 4a** | Single-Row DB Ballot Tampering (`T3`) | Tally altered `2:0 -> 1:1`; receipt `verified: true` | `ballotChainValid: false`, Block `#1` detected, Merkle mismatch | **Detected in sandbox** |
+| **Exp 4b** | Full-Chain DB Rebuild + Root Rewrite (`T3`) | Unprotected (no Merkle root) | DB-only audit returns `true`; `?externalRoot` flags `false` | **Caught via witness** |
+| **Exp 5** | 15x PIN Brute-Force Burst (`T1`) | `14x 404` + `200` (`rateLimited: false`) | `10x 404` + `5x 429` (`rateLimitedWith429: true`) | **Rate-limited (`429`)** |
+| **Exp 6 / T4** | Timing/IP Correlation & E2E Verifiability (`N=5`, `T4`) | `5` timestamps (`56 ms` max), `5/5` (`100%`) linked, JWT+IP coupled | `[202x4,200]` &rarr; `1` timestamp (`0 ms`), `0` IPs leaked, `5/5` Merkle verified | **Decoupled within `K=5`** |
 
 <details>
 <summary><strong>View Verified v2.1 Governance & Tribunal Integration Metrics (eval_v2_attacks.js)</strong></summary>
@@ -319,9 +319,9 @@ eas build -p android --profile preview
 
 ---
 
-## Ethics, Limitations & Attribution
+## Ethics, Limitations & Author
 
 - **Sandbox-Only Ethics:** Every attack, replay, tampering, and timing/IP correlation test ran strictly on isolated sandbox databases using dummy accounts and zero real biometric scans.
-- **Batch Size `K` & Production Scaling:** The sandbox `T4` test used `K = 5` voters (`20%` random-guess baseline). Production campus elections should configure `K >= 25–50` per epoch (`15–30 min` timeout), and public elections should use `K >= 100–500` routed through an independent mix/Tor relay separate from the signing server.
+- **Batch Size `K` & Production Scaling:** The sandbox `T4` test used `N = 5` voters (`K = 5`, `20%` random-guess baseline). Production campus elections (`100–2,000` voters) should configure `K >= 25–50` per epoch (`15–30 min` timeout), and public elections (`10,000+` voters) should use `K >= 100–500` routed through an independent mix/Tor relay separate from the signing authority.
+- **Single-Authority Key Custody:** One Express server currently holds `blindRsaPrivateD` (threshold RSA across independent servers is future work), and production deployments must enforce Play Integrity attestation (`allowSoftwareFallback: false`).
 - **Author:** **Mann Patel** — B.Tech CSE (3rd Semester) &bull; [Portfolio](https://mann-portfolio-six.vercel.app/) &bull; [GitHub](https://github.com/mann2007-ptl)
-- **Security Review & Guidance:** **Mohit Tiwari (Mohit Sir)**
