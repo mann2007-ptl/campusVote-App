@@ -22,31 +22,39 @@ export const BiometricScanModal = ({ visible, onClose, onSuccess, voterName, exp
     if (visible) {
       setScanStatus('scanning');
       setBioType('face');
+      setStatusMessage('Initiating biometric scan...');
     }
   }, [visible]);
 
+  useEffect(() => {
+    if (visible && bioType === 'fingerprint' && scanStatus === 'scanning') {
+      runFingerprintVerify();
+    }
+  }, [visible, bioType]);
+
   const runFingerprintVerify = async () => {
-    setStatusMessage('Place enrolled finger on scanner...');
+    setStatusMessage('Waiting for OS biometric hardware verification...');
     try {
       const hasHardware = await LocalAuthentication.hasHardwareAsync();
       const isEnrolled = await LocalAuthentication.isEnrolledAsync();
-      if (hasHardware && isEnrolled) {
-        const result = await LocalAuthentication.authenticateAsync({
-          promptMessage: 'Scan Fingerprint to Authenticate Ballot',
-          fallbackLabel: 'Use Device Passcode',
-        });
-        if (result.success) {
-          handleVerificationSuccess({ type: 'fingerprint', faceBiometricHash: expectedHash });
-          return;
-        }
+      if (!hasHardware || !isEnrolled) {
+        setScanStatus('scanning');
+        setStatusMessage('No OS fingerprint hardware enrolled. Switch to Live Face Camera.');
+        return;
       }
-      setTimeout(() => {
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Authenticate Device Keystore for Ballot',
+        fallbackLabel: 'Use Device Passcode',
+      });
+      if (result.success) {
         handleVerificationSuccess({ type: 'fingerprint', faceBiometricHash: expectedHash });
-      }, 1200);
+      } else {
+        setStatusMessage('Hardware biometric verification was cancelled or failed.');
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
     } catch {
-      setTimeout(() => {
-        handleVerificationSuccess({ type: 'fingerprint', faceBiometricHash: expectedHash });
-      }, 1200);
+      setStatusMessage('Hardware biometric prompt failed. Use Live Face Camera.');
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     }
   };
 
@@ -121,11 +129,20 @@ export const BiometricScanModal = ({ visible, onClose, onSuccess, voterName, exp
 
           <TouchableOpacity
             style={styles.switchBtn}
+            onPress={() => runFingerprintVerify()}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="finger-print-outline" size={17} color={COLORS.primary} />
+            <Text style={styles.switchBtnText}>Retry Fingerprint Sensor</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.switchBtn, { marginTop: 10, backgroundColor: '#F1F5F9' }]}
             onPress={() => setBioType('face')}
             activeOpacity={0.7}
           >
-            <Ionicons name="scan-outline" size={17} color={COLORS.primary} />
-            <Text style={styles.switchBtnText}>Switch to Live Face Camera Scanner</Text>
+            <Ionicons name="scan-outline" size={17} color={COLORS.text} />
+            <Text style={[styles.switchBtnText, { color: COLORS.text }]}>Switch to Live Face Camera Scanner</Text>
           </TouchableOpacity>
         </View>
       </View>
