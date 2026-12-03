@@ -10,7 +10,9 @@ import {
   Modal,
   Alert,
   Image,
+  Platform,
 } from 'react-native';
+import DateTimePicker from '@react-native-community/datetimepicker';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import Haptics from '../utils/haptics';
@@ -19,9 +21,18 @@ import { COLORS } from '../constants/colors';
 import { RoomQrModal } from '../components/RoomQrModal';
 import { useAuth } from '../context/AuthContext';
 
+const ELIGIBLE_DEPARTMENTS = [
+  'ALL',
+  'Computer Science & Engineering',
+  'Information Technology',
+  'Electronics & Comm',
+  'Mechanical Engineering',
+];
+
 export default function AdminScreen() {
   const router = useRouter();
-  const { logout } = useAuth();
+  const { user, logout } = useAuth();
+  const isObserver = user?.role === 'observer';
   const [elections, setElections] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -46,13 +57,24 @@ export default function AdminScreen() {
   const [title, setTitle] = useState('');
   const [position, setPosition] = useState('');
   const [description, setDescription] = useState('');
-  const [scheduleDays, setScheduleDays] = useState(2);
+  const [scheduleMode, setScheduleMode] = useState('now');
+  const [customStartDate, setCustomStartDate] = useState(new Date());
+  const [customEndDate, setCustomEndDate] = useState(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
+  const [pickerState, setPickerState] = useState({ visible: false, target: 'start', mode: 'date' });
+  const [eligibleDepartment, setEligibleDepartment] = useState('ALL');
+  const [allowNota, setAllowNota] = useState(true);
   const [requiredApprovals, setRequiredApprovals] = useState(2);
   const [allowSoftwareFallback, setAllowSoftwareFallback] = useState(true);
 
   const [chainModalVisible, setChainModalVisible] = useState(false);
   const [chainAuditLoading, setChainAuditLoading] = useState(false);
   const [chainAuditData, setChainAuditData] = useState(null);
+
+  const [grievancesModalVisible, setGrievancesModalVisible] = useState(false);
+  const [grievancesLoading, setGrievancesLoading] = useState(false);
+  const [activeGrievanceElection, setActiveGrievanceElection] = useState(null);
+  const [grievancesList, setGrievancesList] = useState([]);
+  const [resolutionNotes, setResolutionNotes] = useState({});
 
   const [candidateModal, setCandidateModal] = useState(false);
   const [targetElectionId, setTargetElectionId] = useState('');
@@ -84,24 +106,82 @@ export default function AdminScreen() {
     fetchAdminElections();
   }, []);
 
+  const applySchedulePreset = (preset) => {
+    setScheduleMode(preset);
+    const now = new Date();
+    if (preset === 'now') {
+      setCustomStartDate(now);
+      setCustomEndDate(new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000));
+    } else if (preset === '24h') {
+      const s = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      setCustomStartDate(s);
+      setCustomEndDate(new Date(s.getTime() + 7 * 24 * 60 * 60 * 1000));
+    } else if (preset === '48h') {
+      const s = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+      setCustomStartDate(s);
+      setCustomEndDate(new Date(s.getTime() + 7 * 24 * 60 * 60 * 1000));
+    }
+  };
+
+  const handlePickerChange = (event, selectedDate) => {
+    if (Platform.OS === 'android') {
+      setPickerState((prev) => ({ ...prev, visible: false }));
+    }
+    if (event?.type === 'dismissed' || !selectedDate) {
+      return;
+    }
+    if (pickerState.target === 'start') {
+      const nextStart = new Date(customStartDate);
+      if (pickerState.mode === 'date') {
+        nextStart.setFullYear(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate());
+        setCustomStartDate(nextStart);
+        if (Platform.OS === 'android') {
+          setTimeout(() => setPickerState({ visible: true, target: 'start', mode: 'time' }), 80);
+        }
+      } else {
+        nextStart.setHours(selectedDate.getHours(), selectedDate.getMinutes(), 0, 0);
+        setCustomStartDate(nextStart);
+      }
+      setScheduleMode('custom');
+    } else {
+      const nextEnd = new Date(customEndDate);
+      if (pickerState.mode === 'date') {
+        nextEnd.setFullYear(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate());
+        setCustomEndDate(nextEnd);
+        if (Platform.OS === 'android') {
+          setTimeout(() => setPickerState({ visible: true, target: 'end', mode: 'time' }), 80);
+        }
+      } else {
+        nextEnd.setHours(selectedDate.getHours(), selectedDate.getMinutes(), 0, 0);
+        setCustomEndDate(nextEnd);
+      }
+    }
+  };
+
   const handleCreateElection = async () => {
     if (!title || !position) {
       Alert.alert('Required Fields', 'Please provide election title and position.');
       return;
     }
 
+    if (customEndDate <= customStartDate) {
+      Alert.alert('Invalid Schedule', 'Poll closing date/time must be after the voting start date/time.');
+      return;
+    }
+
     try {
-      const now = new Date();
-      const start = scheduleDays > 0 ? new Date(Date.now() + scheduleDays * 24 * 60 * 60 * 1000) : now;
-      const end = new Date(start.getTime() + 1000 * 60 * 60 * 24 * 7);
-      const initialStatus = scheduleDays > 0 ? 'nomination' : 'open';
+      const startsInFuture = customStartDate.getTime() > Date.now() + 60 * 1000;
+      const initialStatus = startsInFuture ? 'nomination' : 'open';
 
       const res = await apiV2.post('/elections', {
         title,
         position,
         description,
-        startTime: start,
-        endTime: end,
+        startTime: customStartDate,
+        nominationEndTime: customStartDate,
+        endTime: customEndDate,
+        eligibleDepartment,
+        allowNota,
         status: initialStatus,
         requiredApprovals,
         allowSoftwareFallback,
@@ -109,22 +189,69 @@ export default function AdminScreen() {
 
       if (res.data?.success) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        const scheduleNote = scheduleDays > 0
-          ? `Candidate Nomination Stage active for ${scheduleDays} days.`
-          : 'Voting is live immediately for all registered student voters.';
+        const scheduleNote = startsInFuture
+          ? `Nomination Phase active until ${customStartDate.toLocaleString()}`
+          : 'Voting is live immediately for eligible voters.';
         Alert.alert(
-          'Cryptographic v2 Election Deployed!',
-          `Room PIN: ${res.data.election.pin}\nGovernance: ${requiredApprovals === 2 ? '2-of-N Dual-Control' : 'Single Admin'}\n\n${scheduleNote}`
+          'Cryptographic v2.1 Election Deployed!',
+          `Room PIN: ${res.data.election.pin}\nEligibility: ${eligibleDepartment === 'ALL' ? 'Campus-Wide' : eligibleDepartment}\nGovernance: ${requiredApprovals === 2 ? '2-of-N Dual-Control' : 'Single Admin'}\n\n${scheduleNote}`
         );
         setCreateModal(false);
         setTitle('');
         setPosition('');
         setDescription('');
-        setScheduleDays(2);
+        applySchedulePreset('now');
         fetchAdminElections();
       }
     } catch (err) {
       Alert.alert('Creation Failed', err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleReviewCandidate = async (electionId, candidateId, nominationStatus) => {
+    try {
+      const res = await apiV2.patch(`/elections/${electionId}/candidates/${candidateId}/review`, {
+        nominationStatus,
+      });
+      if (res.data?.success) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        fetchAdminElections();
+      }
+    } catch (err) {
+      Alert.alert('Review Failed', err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleOpenGrievancesModal = async (election) => {
+    setActiveGrievanceElection(election);
+    setGrievancesModalVisible(true);
+    setGrievancesLoading(true);
+    try {
+      const res = await apiV2.get(`/elections/${election._id}/grievances`);
+      if (res.data?.success) {
+        setGrievancesList(res.data.grievances || []);
+      }
+    } catch (err) {
+      Alert.alert('Tribunal Error', err.response?.data?.message || err.message);
+    } finally {
+      setGrievancesLoading(false);
+    }
+  };
+
+  const handleResolveGrievance = async (grievanceId, nextStatus) => {
+    if (!activeGrievanceElection) return;
+    try {
+      const note = resolutionNotes[grievanceId] || `Reviewed & marked ${nextStatus} by Tribunal`;
+      const res = await apiV2.patch(
+        `/elections/${activeGrievanceElection._id}/grievances/${grievanceId}`,
+        { status: nextStatus, resolutionNote: note }
+      );
+      if (res.data?.success) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        handleOpenGrievancesModal(activeGrievanceElection);
+      }
+    } catch (err) {
+      Alert.alert('Tribunal Ruling Failed', err.response?.data?.message || err.message);
     }
   };
 
@@ -309,9 +436,11 @@ export default function AdminScreen() {
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         <View style={styles.topBarRow}>
-          <View style={styles.adminBadge}>
-            <Ionicons name="shield-checkmark" size={14} color="#D97706" />
-            <Text style={styles.adminBadgeText}>COMMISSIONER DESK</Text>
+          <View style={[styles.adminBadge, isObserver && { backgroundColor: COLORS.tintTeal, borderColor: '#99F6E4' }]}>
+            <Ionicons name={isObserver ? 'eye' : 'shield-checkmark'} size={14} color={isObserver ? COLORS.teal : '#D97706'} />
+            <Text style={[styles.adminBadgeText, isObserver && { color: COLORS.teal }]}>
+              {isObserver ? 'OBSERVER TRIBUNAL DESK' : 'COMMISSIONER DESK'}
+            </Text>
           </View>
           <TouchableOpacity style={styles.logoutBtn} onPress={handleLogout} activeOpacity={0.7}>
             <Ionicons name="log-out-outline" size={15} color={COLORS.rose} />
@@ -377,14 +506,16 @@ export default function AdminScreen() {
           ) : null}
         </View>
 
-        <TouchableOpacity
-          style={styles.createBtn}
-          onPress={() => setCreateModal(true)}
-          activeOpacity={0.85}
-        >
-          <Ionicons name="add-circle-outline" size={18} color={COLORS.white} />
-          <Text style={styles.createBtnText}>Deploy New Election</Text>
-        </TouchableOpacity>
+        {!isObserver && (
+          <TouchableOpacity
+            style={styles.createBtn}
+            onPress={() => setCreateModal(true)}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="add-circle-outline" size={18} color={COLORS.white} />
+            <Text style={styles.createBtnText}>Schedule & Deploy New Election</Text>
+          </TouchableOpacity>
+        )}
 
         <Text style={styles.sectionHeader}>MANAGE ELECTIONS ({elections.length})</Text>
 
@@ -436,27 +567,29 @@ export default function AdminScreen() {
                   </View>
                 </View>
 
-                <TouchableOpacity
-                  style={[
-                    styles.statusToggleBtn,
-                    item.status === 'open' ? styles.closeBtn : styles.openBtn,
-                  ]}
-                  onPress={() => handleToggleStatus(item)}
-                  activeOpacity={0.7}
-                >
-                  <Ionicons
-                    name={item.status === 'open' ? 'lock-closed' : 'lock-open'}
-                    size={12}
-                    color={COLORS.white}
-                  />
-                  <Text style={styles.statusToggleText}>
-                    {item.status === 'nomination'
-                      ? 'Open Voting'
-                      : item.status === 'open'
-                      ? 'Close Voting'
-                      : 'Re-open'}
-                  </Text>
-                </TouchableOpacity>
+                {!isObserver && (
+                  <TouchableOpacity
+                    style={[
+                      styles.statusToggleBtn,
+                      item.status === 'open' ? styles.closeBtn : styles.openBtn,
+                    ]}
+                    onPress={() => handleToggleStatus(item)}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons
+                      name={item.status === 'open' ? 'lock-closed' : 'lock-open'}
+                      size={12}
+                      color={COLORS.white}
+                    />
+                    <Text style={styles.statusToggleText}>
+                      {item.status === 'nomination'
+                        ? 'Open Voting'
+                        : item.status === 'open'
+                        ? 'Close Voting'
+                        : 'Re-open'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
 
               <Text style={styles.electionTitle}>{item.title}</Text>
@@ -494,28 +627,72 @@ export default function AdminScreen() {
                   <Text style={styles.adminCandListLabel}>
                     NOMINATED CANDIDATES ({item.candidates.length}):
                   </Text>
-                  {item.candidates.map((cand) => (
-                    <View key={cand._id || cand.studentId} style={styles.adminCandRow}>
-                      <View style={styles.adminCandAvatarWrap}>
-                        {cand.photoUrl ? (
-                          <Image source={{ uri: cand.photoUrl }} style={styles.adminCandAvatar} />
+                  {item.candidates.map((cand) => {
+                    const isPending = cand.nominationStatus === 'pending';
+                    const isRejected = cand.nominationStatus === 'rejected';
+                    return (
+                      <View key={cand._id || cand.studentId} style={styles.adminCandRow}>
+                        <View style={styles.adminCandAvatarWrap}>
+                          {cand.photoUrl ? (
+                            <Image source={{ uri: cand.photoUrl }} style={styles.adminCandAvatar} />
+                          ) : (
+                            <Ionicons name="person" size={13} color="#FFFFFF" />
+                          )}
+                        </View>
+                        <View style={styles.adminCandInfoCol}>
+                          <Text style={styles.adminCandName} numberOfLines={1}>
+                            {cand.name}
+                          </Text>
+                          <Text style={styles.adminCandMeta} numberOfLines={1}>
+                            {cand.studentId} • {cand.slogan || 'Candidate on Ballot'}
+                          </Text>
+                        </View>
+
+                        {isPending && !isObserver ? (
+                          <View style={styles.vetActionGroup}>
+                            <TouchableOpacity
+                              style={styles.vetApproveBtn}
+                              onPress={() => handleReviewCandidate(item._id, cand._id, 'approved')}
+                            >
+                              <Ionicons name="checkmark" size={14} color="#FFFFFF" />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.vetRejectBtn}
+                              onPress={() => handleReviewCandidate(item._id, cand._id, 'rejected')}
+                            >
+                              <Ionicons name="close" size={14} color="#FFFFFF" />
+                            </TouchableOpacity>
+                          </View>
                         ) : (
-                          <Ionicons name="person" size={13} color="#FFFFFF" />
+                          <View
+                            style={[
+                              styles.adminCandStatusPill,
+                              isPending && { backgroundColor: COLORS.tintAmber },
+                              isRejected && { backgroundColor: COLORS.tintRose },
+                              cand.isNota && { backgroundColor: COLORS.tintTeal },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.adminCandStatusPillText,
+                                isPending && { color: COLORS.amberDark },
+                                isRejected && { color: COLORS.rose },
+                                cand.isNota && { color: COLORS.teal },
+                              ]}
+                            >
+                              {isPending
+                                ? 'PENDING'
+                                : isRejected
+                                ? 'REJECTED'
+                                : cand.isNota
+                                ? 'NOTA OPTION'
+                                : 'BALLOT READY'}
+                            </Text>
+                          </View>
                         )}
                       </View>
-                      <View style={styles.adminCandInfoCol}>
-                        <Text style={styles.adminCandName} numberOfLines={1}>
-                          {cand.name}
-                        </Text>
-                        <Text style={styles.adminCandMeta} numberOfLines={1}>
-                          {cand.studentId} • {cand.slogan || 'Candidate on Ballot'}
-                        </Text>
-                      </View>
-                      <View style={styles.adminCandStatusPill}>
-                        <Text style={styles.adminCandStatusPillText}>BALLOT READY</Text>
-                      </View>
-                    </View>
-                  ))}
+                    );
+                  })}
                 </View>
               ) : (
                 <View style={styles.adminNoCandWrap}>
@@ -524,17 +701,19 @@ export default function AdminScreen() {
               )}
 
               <View style={styles.btnRow}>
-                <TouchableOpacity
-                  style={styles.addCandBtn}
-                  onPress={() => {
-                    setTargetElectionId(item._id);
-                    setCandidateModal(true);
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <Ionicons name="person-add-outline" size={14} color={COLORS.primary} />
-                  <Text style={styles.addCandText}>Add Candidate</Text>
-                </TouchableOpacity>
+                {!isObserver && (
+                  <TouchableOpacity
+                    style={styles.addCandBtn}
+                    onPress={() => {
+                      setTargetElectionId(item._id);
+                      setCandidateModal(true);
+                    }}
+                    activeOpacity={0.7}
+                  >
+                    <Ionicons name="person-add-outline" size={14} color={COLORS.primary} />
+                    <Text style={styles.addCandText}>Add Candidate</Text>
+                  </TouchableOpacity>
+                )}
 
                 <TouchableOpacity
                   style={styles.viewResultsBtn}
@@ -551,10 +730,19 @@ export default function AdminScreen() {
                   activeOpacity={0.8}
                 >
                   <Ionicons name="git-branch-outline" size={14} color="#0F172A" />
-                  <Text style={styles.chainAuditBtnText}>Chain Audit</Text>
+                  <Text style={styles.chainAuditBtnText}>Chain</Text>
                 </TouchableOpacity>
 
-                {!isOpen && (
+                <TouchableOpacity
+                  style={styles.chainAuditBtn}
+                  onPress={() => handleOpenGrievancesModal(item)}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="flag-outline" size={14} color={COLORS.roseDark} />
+                  <Text style={[styles.chainAuditBtnText, { color: COLORS.roseDark }]}>Disputes</Text>
+                </TouchableOpacity>
+
+                {!isOpen && !isObserver && (
                   <TouchableOpacity
                     style={styles.certBtn}
                     onPress={() => handleOpenCertificate(item)}
@@ -572,95 +760,160 @@ export default function AdminScreen() {
 
       <Modal visible={createModal} animationType="slide" transparent>
         <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Deploy New Election</Text>
+          <View style={[styles.modalCard, { maxHeight: '88%' }]}>
+            <Text style={styles.modalTitle}>Schedule &amp; Deploy Election</Text>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <Text style={styles.inputLabel}>ELECTION TITLE</Text>
+              <TextInput
+                style={styles.modalInput}
+                placeholder="e.g. CS Representative 2026"
+                placeholderTextColor={COLORS.textMuted}
+                value={title}
+                onChangeText={setTitle}
+              />
 
-            <Text style={styles.inputLabel}>ELECTION TITLE</Text>
-            <TextInput
-              style={styles.modalInput}
-              placeholder="e.g. CS Representative 2026"
-              placeholderTextColor={COLORS.textMuted}
-              value={title}
-              onChangeText={setTitle}
-            />
+              <Text style={styles.inputLabel}>POSITION</Text>
+              <TextInput
+                style={styles.modalInput}
+                placeholder="e.g. Class Representative"
+                placeholderTextColor={COLORS.textMuted}
+                value={position}
+                onChangeText={setPosition}
+              />
 
-            <Text style={styles.inputLabel}>POSITION</Text>
-            <TextInput
-              style={styles.modalInput}
-              placeholder="e.g. Class Representative"
-              placeholderTextColor={COLORS.textMuted}
-              value={position}
-              onChangeText={setPosition}
-            />
+              <Text style={styles.inputLabel}>DESCRIPTION</Text>
+              <TextInput
+                style={[styles.modalInput, styles.textArea]}
+                placeholder="Election guidelines"
+                placeholderTextColor={COLORS.textMuted}
+                value={description}
+                onChangeText={setDescription}
+                multiline
+              />
 
-            <Text style={styles.inputLabel}>DESCRIPTION</Text>
-            <TextInput
-              style={[styles.modalInput, styles.textArea]}
-              placeholder="Election guidelines"
-              placeholderTextColor={COLORS.textMuted}
-              value={description}
-              onChangeText={setDescription}
-              multiline
-            />
+              <Text style={styles.inputLabel}>QUICK SCHEDULE PRESET</Text>
+              <View style={styles.scheduleChipsRow}>
+                {[
+                  { id: 'now', label: 'Start Immediately' },
+                  { id: '24h', label: 'In 24 Hours' },
+                  { id: '48h', label: 'In 48 Hours' },
+                ].map((opt) => (
+                  <TouchableOpacity
+                    key={opt.id}
+                    style={[styles.scheduleChip, scheduleMode === opt.id && styles.scheduleChipActive]}
+                    onPress={() => applySchedulePreset(opt.id)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.scheduleChipText, scheduleMode === opt.id && styles.scheduleChipTextActive]}>
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
 
-            <Text style={styles.inputLabel}>VOTING SCHEDULE & NOMINATION WINDOW</Text>
-            <View style={styles.scheduleChipsRow}>
-              {[
-                { days: 2, label: 'In 2 Days (48h Filing)' },
-                { days: 1, label: 'In 24 Hours' },
-                { days: 3, label: 'In 3 Days' },
-                { days: 0, label: 'Start Immediately' },
-              ].map((opt) => (
-                <TouchableOpacity
-                  key={opt.days}
-                  style={[styles.scheduleChip, scheduleDays === opt.days && styles.scheduleChipActive]}
-                  onPress={() => setScheduleDays(opt.days)}
-                  activeOpacity={0.8}
-                >
-                  <Text style={[styles.scheduleChipText, scheduleDays === opt.days && styles.scheduleChipTextActive]}>
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+              <Text style={styles.inputLabel}>VOTING START DATE &amp; TIME PICKER</Text>
+              <TouchableOpacity
+                style={styles.datePickerTrigger}
+                onPress={() => setPickerState({ visible: true, target: 'start', mode: 'date' })}
+              >
+                <Ionicons name="calendar" size={16} color={COLORS.primary} />
+                <Text style={styles.datePickerTriggerText}>
+                  {customStartDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} • {customStartDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </Text>
+              </TouchableOpacity>
 
-            <Text style={styles.inputLabel}>COMMISSIONER GOVERNANCE THRESHOLD</Text>
-            <View style={styles.scheduleChipsRow}>
-              {[
-                { val: 2, label: '2-of-N Dual Control (Research)' },
-                { val: 1, label: '1-Admin Instant (Demo)' },
-              ].map((opt) => (
-                <TouchableOpacity
-                  key={opt.val}
-                  style={[styles.scheduleChip, requiredApprovals === opt.val && styles.scheduleChipActive]}
-                  onPress={() => setRequiredApprovals(opt.val)}
-                  activeOpacity={0.8}
-                >
-                  <Text style={[styles.scheduleChipText, requiredApprovals === opt.val && styles.scheduleChipTextActive]}>
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+              <Text style={styles.inputLabel}>POLL CLOSING DATE &amp; TIME PICKER</Text>
+              <TouchableOpacity
+                style={styles.datePickerTrigger}
+                onPress={() => setPickerState({ visible: true, target: 'end', mode: 'date' })}
+              >
+                <Ionicons name="time" size={16} color={COLORS.emeraldDark} />
+                <Text style={styles.datePickerTriggerText}>
+                  {customEndDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} • {customEndDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </Text>
+              </TouchableOpacity>
 
-            <Text style={styles.inputLabel}>DEVICE ATTESTATION POLICY</Text>
-            <View style={styles.scheduleChipsRow}>
-              {[
-                { val: true, label: 'Allow Legacy Software Fallback' },
-                { val: false, label: 'Hardware Keystore Strict' },
-              ].map((opt) => (
-                <TouchableOpacity
-                  key={String(opt.val)}
-                  style={[styles.scheduleChip, allowSoftwareFallback === opt.val && styles.scheduleChipActive]}
-                  onPress={() => setAllowSoftwareFallback(opt.val)}
-                  activeOpacity={0.8}
-                >
-                  <Text style={[styles.scheduleChipText, allowSoftwareFallback === opt.val && styles.scheduleChipTextActive]}>
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+              {pickerState.visible && (
+                <DateTimePicker
+                  value={pickerState.target === 'start' ? customStartDate : customEndDate}
+                  mode={pickerState.mode}
+                  is24Hour={false}
+                  display="default"
+                  onChange={handlePickerChange}
+                />
+              )}
+
+              <Text style={styles.inputLabel}>ELIGIBLE VOTER DEPARTMENT</Text>
+              <View style={styles.scheduleChipsRow}>
+                {ELIGIBLE_DEPARTMENTS.map((dept) => (
+                  <TouchableOpacity
+                    key={dept}
+                    style={[styles.scheduleChip, eligibleDepartment === dept && styles.scheduleChipActive]}
+                    onPress={() => setEligibleDepartment(dept)}
+                  >
+                    <Text style={[styles.scheduleChipText, eligibleDepartment === dept && styles.scheduleChipTextActive]}>
+                      {dept === 'ALL' ? 'All Departments' : dept}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.inputLabel}>DEMOCRATIC NOTA BALLOT OPTION</Text>
+              <View style={styles.scheduleChipsRow}>
+                {[
+                  { val: true, label: 'Include NOTA (Abstain)' },
+                  { val: false, label: 'Candidates Only' },
+                ].map((opt) => (
+                  <TouchableOpacity
+                    key={String(opt.val)}
+                    style={[styles.scheduleChip, allowNota === opt.val && styles.scheduleChipActive]}
+                    onPress={() => setAllowNota(opt.val)}
+                  >
+                    <Text style={[styles.scheduleChipText, allowNota === opt.val && styles.scheduleChipTextActive]}>
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.inputLabel}>COMMISSIONER GOVERNANCE THRESHOLD</Text>
+              <View style={styles.scheduleChipsRow}>
+                {[
+                  { val: 2, label: '2-of-N Dual Control (Research)' },
+                  { val: 1, label: '1-Admin Instant (Demo)' },
+                ].map((opt) => (
+                  <TouchableOpacity
+                    key={opt.val}
+                    style={[styles.scheduleChip, requiredApprovals === opt.val && styles.scheduleChipActive]}
+                    onPress={() => setRequiredApprovals(opt.val)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.scheduleChipText, requiredApprovals === opt.val && styles.scheduleChipTextActive]}>
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.inputLabel}>DEVICE ATTESTATION POLICY</Text>
+              <View style={styles.scheduleChipsRow}>
+                {[
+                  { val: true, label: 'Allow Legacy Software Fallback' },
+                  { val: false, label: 'Hardware Keystore Strict' },
+                ].map((opt) => (
+                  <TouchableOpacity
+                    key={String(opt.val)}
+                    style={[styles.scheduleChip, allowSoftwareFallback === opt.val && styles.scheduleChipActive]}
+                    onPress={() => setAllowSoftwareFallback(opt.val)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.scheduleChipText, allowSoftwareFallback === opt.val && styles.scheduleChipTextActive]}>
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </ScrollView>
 
             <View style={styles.modalActionRow}>
               <TouchableOpacity style={styles.modalCancelBtn} onPress={() => setCreateModal(false)}>
@@ -816,6 +1069,73 @@ export default function AdminScreen() {
               onPress={() => setChainModalVisible(false)}
             >
               <Text style={styles.modalSubmitText}>Close Audit Inspector</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={grievancesModalVisible} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { maxHeight: '85%' }]}>
+            <Text style={styles.modalTitle}>Election Tribunal &amp; Disputes</Text>
+            <Text style={styles.auditModalSub}>{activeGrievanceElection?.title}</Text>
+            {grievancesLoading ? (
+              <ActivityIndicator size="large" color={COLORS.primary} style={{ marginVertical: 20 }} />
+            ) : (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                {grievancesList.length === 0 ? (
+                  <Text style={styles.adminNoCandText}>No violation reports filed for this election.</Text>
+                ) : (
+                  grievancesList.map((g) => (
+                    <View key={g._id} style={styles.adminLogEntry}>
+                      <Text style={styles.adminLogAction}>
+                        {g.category} • [{String(g.status).toUpperCase()}]
+                      </Text>
+                      <Text style={styles.adminLogMeta}>
+                        Filed by {g.reporterName} ({g.reporterRole})
+                      </Text>
+                      <Text style={{ fontSize: 12.5, color: COLORS.text, marginBottom: 6 }}>
+                        {g.description}
+                      </Text>
+                      {g.status === 'open' || g.status === 'under_review' ? (
+                        <>
+                          <TextInput
+                            style={[styles.modalInput, { marginBottom: 6, height: 38, fontSize: 12 }]}
+                            placeholder="Tribunal ruling note..."
+                            placeholderTextColor={COLORS.textMuted}
+                            value={resolutionNotes[g._id] || ''}
+                            onChangeText={(txt) => setResolutionNotes((p) => ({ ...p, [g._id]: txt }))}
+                          />
+                          <View style={{ flexDirection: 'row', gap: 8 }}>
+                            <TouchableOpacity
+                              style={[styles.coApproveBtn, { backgroundColor: COLORS.emeraldDark }]}
+                              onPress={() => handleResolveGrievance(g._id, 'resolved')}
+                            >
+                              <Text style={styles.coApproveBtnText}>Mark Resolved</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={[styles.coApproveBtn, { backgroundColor: COLORS.textSecondary }]}
+                              onPress={() => handleResolveGrievance(g._id, 'dismissed')}
+                            >
+                              <Text style={styles.coApproveBtnText}>Dismiss</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </>
+                      ) : (
+                        <Text style={{ fontSize: 11.5, color: COLORS.emeraldDark, fontWeight: '700' }}>
+                          Ruling: {g.resolutionNote || 'Closed'}
+                        </Text>
+                      )}
+                    </View>
+                  ))
+                )}
+              </ScrollView>
+            )}
+            <TouchableOpacity
+              style={[styles.modalSubmitBtn, { marginTop: 12, flex: 0 }]}
+              onPress={() => setGrievancesModalVisible(false)}
+            >
+              <Text style={styles.modalSubmitText}>Close Tribunal Desk</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1537,5 +1857,42 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     color: COLORS.textSecondary,
     marginBottom: 4,
+  },
+  datePickerTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.surfaceLight,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    marginBottom: 12,
+  },
+  datePickerTriggerText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.text,
+  },
+  vetActionGroup: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  vetApproveBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: COLORS.emeraldDark,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  vetRejectBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: COLORS.rose,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
