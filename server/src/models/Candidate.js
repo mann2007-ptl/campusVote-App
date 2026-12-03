@@ -43,8 +43,17 @@ const candidateSchema = new mongoose.Schema(
     },
     nominationStatus: {
       type: String,
-      enum: ['nominated', 'approved'],
+      enum: ['pending', 'nominated', 'approved', 'rejected'],
       default: 'approved',
+    },
+    isNota: {
+      type: Boolean,
+      default: false,
+    },
+    reviewNotes: {
+      type: String,
+      trim: true,
+      default: '',
     },
     registeredBy: {
       type: mongoose.Schema.Types.ObjectId,
