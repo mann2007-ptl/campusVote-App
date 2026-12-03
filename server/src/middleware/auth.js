@@ -17,11 +17,25 @@ const auth = async (req, res, next) => {
       process.env.JWT_SECRET || 'super_secret_jwt_key_campusvote_2026_change_in_production'
     );
 
+    if (decoded.type === 'refresh') {
+      return res.status(401).json({
+        success: false,
+        message: 'Refresh tokens cannot be used to access protected resources.',
+      });
+    }
+
     const user = await User.findById(decoded.id).select('-passwordHash');
     if (!user) {
       return res.status(401).json({
         success: false,
         message: 'Invalid session. User no longer exists.',
+      });
+    }
+
+    if (typeof decoded.tv === 'number' && decoded.tv !== (user.tokenVersion || 0)) {
+      return res.status(401).json({
+        success: false,
+        message: 'Session has been revoked. Please log in again.',
       });
     }
 
