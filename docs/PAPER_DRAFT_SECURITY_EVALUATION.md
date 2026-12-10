@@ -1,15 +1,18 @@
 # CampusVote: Adversarial Evaluation and Cryptographic Hardening of a Biometric Mobile Student Voting System
 
-**Author:** Mann Patel  
-**Affiliation:** B.Tech Computer Science & Engineering (3rd Semester)  
+**Mann Patel**<sup>1</sup> and **Mohit Tiwari**<sup>2</sup>  
+<sup>1</sup>*Swaminarayan University* (`patelmann673@gmail.com`)  
+<sup>2</sup>*Department of Computer Science and Engineering, Bharati Vidyapeeth's College of Engineering, New Delhi*  
 **Repository & Release Tag:** `https://github.com/mann2007-ptl/campusVote-App` (`v2.1-eval`)  
-**Evaluation Environment:** Isolated Sandbox Databases (`campusvote_sec_eval`, `campusvote_sec_eval_v2`), Synthetic Test Accounts Only, Zero Real Biometric Data.
+**Evaluation Environment:** Isolated Sandbox Databases (`campusvote_sec_eval`, `campusvote_sec_eval_v2`, `campusvote_sec_eval_scale`), Synthetic Test Accounts Only, Zero Real Biometric Data.
 
 ---
 
 ## Abstract
 
-Mobile campus voting prototypes frequently pair a consumer smartphone client with a conventional REST API and mutable NoSQL database, introducing structural vulnerabilities when client telemetry, network timing, or database administration are compromised. This paper presents an empirical adversarial evaluation of **CampusVote v1.0** across four threat classes (`T1–T4`) and evaluates **CampusVote v2.1**, incorporating explicit DPDP Act 2023 consent gating, on-device 3D facial geometry liveness, ECDSA P-256 device-key assertions, RSA-2048 Chaum blind signatures, header-scrubbed CSPRNG Fisher-Yates mix-batching, SHA-256 ballot hash chaining, PIN brute-force rate limiting, and out-of-band Observer-signed Merkle witnesses. Before-and-after experiments conducted exclusively in an isolated sandbox (`N = 5` voters in the mix-pool evaluation) demonstrate that client biometric bypass (`200` to `403`), replay (`409`), PIN guessing bursts (`429` after 10 attempts), single-row and full-chain database rewrites (`externalWitnessMatched: false`), and deterministic `100%` (`5/5`) timing/IP linkage are prevented or detected under our sandbox test conditions while preserving `100%` (`5/5`) Merkle inclusion verifiability.
+Campus voting apps often fail in two ways: they trust whatever security check the phone sends, and they record who voted at the exact moment they save the vote. We fixed both by moving biometric checks onto the phone, decoupling voter login from ballot submission with blind signatures, batching votes in a shuffled pool, and chaining ballots with an external Merkle witness.
+
+Specifically, we evaluate **CampusVote v1.0** across four threat classes (`T1–T4`) and re-evaluate **CampusVote v2.1**, which integrates explicit DPDP Act 2023 consent gating, on-device 3D facial geometry liveness, ECDSA P-256 device-key assertions, RSA-2048 Chaum blind signatures, header-scrubbed CSPRNG Fisher-Yates mix-batching, PIN brute-force rate limiting, SHA-256 ballot hash chaining, and out-of-band Observer-signed Merkle witnesses. Before-and-after sandbox experiments (`Exp 1–6`) demonstrate prevention of client biometric bypass (`200` to `403`), atomic replay (`409`), PIN guessing bursts (`429` after 10 attempts), and single-row or full-chain database rewrites (`externalWitnessMatched: false`), while a large-scale mix-batch simulation (`N = 200`, `500`, and `1,000` synthetic voters; `K = 25` and `K = 50`) reduces nearest-time voter-to-ballot linkability from `100%` to `2.4%–4.8%` with `0 ms` intra-batch timestamp spread and `100%` Merkle chain integrity.
 
 ---
 
@@ -112,12 +115,26 @@ cd server && node scripts/eval_v2_attacks.js
 
 Additional `v2.1` governance checks verified in `eval_v2_attacks.js`: `observerRegisterStatus: 201`, `notaCandidateAutoCreated: true`, `pendingNominationStatus: "pending"`, `vettedApproveStatus: 200`, `observerCoApproveStatus: 200`, `departmentEligibilityBlockStatus: 403`, `grievanceSubmitStatus: 201`, `observerTribunalResolveStatus: 200`, and `govElectionAdminLogChainValid: true`.
 
+### Large-Scale Mix-Batching & Timing Simulation (`N = 200` to `1,000` Synthetic Voters)
+
+To address the small-sample limitation of `N = 5` in the end-to-end HTTP test, `eval_scale_mix_simulation.js` exercises the real MongoDB `PendingMixBallot` buffer, `csprngShuffle`, SHA-256 ballot hash chain, and `computeMerkleRoot` across `N = 200`, `500`, and `1,000` synthetic voters in an isolated sandbox database (`campusvote_sec_eval_scale`):
+
+```bash
+cd server && node scripts/eval_scale_mix_simulation.js
+```
+
+| Synthetic Voters (`N`) | Batch Size (`K`) | Flushed Epochs | Unique Timestamps (`v1.0` vs `v2.1`) | Intra-Batch Spread | Measured Voter-Ballot Link Rate (`v1.0` `100%`) | Avg Flush Latency | Chain & Merkle Valid |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **200** | `25` | `8` | `200` &rarr; **`8`** | `0 ms` | **`4.0%`** (1/K = `4.0%`) | `241.27 ms` | `true` / `true` |
+| **500** | `25` | `20` | `500` &rarr; **`20`** | `0 ms` | **`4.8%`** (1/K = `4.0%`) | `353.55 ms` | `true` / `true` |
+| **1,000** | `50` | `20` | `1,000` &rarr; **`20`** | `0 ms` | **`2.4%`** (1/K = `2.0%`) | `455.23 ms` | `true` / `true` |
+
 ---
 
 ## 8. Limitations and Ethics
 
 1. **Sandbox-Only Ethics:** Every experiment ran strictly on isolated sandbox databases using dummy accounts and synthetic feature vectors. Zero real identities or facial scans were used.
-2. **Small Sandbox Batch Size (`N = 5`, `K = 5`) & Production Sizing:** Our `Exp 6` sandbox test used `5` synthetic voters (`K = 5`), which provides a `20%` (`1/5`) random-guess baseline and coincidental overlap in binary contests (`3/5`). Production campus elections (`100–2,000` voters) require `K >= 25–50` per epoch bounded by a `15–30 min` timeout `T_max`; public elections (`10,000+` voters) require `K >= 100–500` routed through an independent mix/Tor relay separate from the signing authority.
+2. **HTTP Sandbox Size (`N = 5`) vs. Scale Simulation (`N = 200–1,000`):** While `eval_v2_attacks.js` runs full HTTP end-to-end requests with `N = 5` voters (`K = 5`, `20%` chance baseline), `eval_scale_mix_simulation.js` validates batching at `N = 200–1,000` (`K = 25–50`, reducing exact voter-to-ballot linkability to `2.4%–4.8%` with `241–455 ms` average flush latency). Production campus elections (`100–2,000` voters) should configure `K >= 25–50` per epoch bounded by a `15–30 min` timeout `T_max`; public elections (`10,000+` voters) should use `K >= 100–500` routed through an independent mix/Tor relay separate from the signing authority.
 3. **Single-Authority Key Custody & External Publication:** One Express backend currently holds `blindRsaPrivateD` (threshold signing across independent servers is future work), and external Merkle roots must be automatically distributed out-of-band on every flush/close [15].
 4. **Attestation Enforcement:** Live elections must disable `allowSoftwareFallback` and enforce Google Play Integrity checks on signed Play Store builds [17].
 
@@ -125,7 +142,7 @@ Additional `v2.1` governance checks verified in `eval_v2_attacks.js`: `observerR
 
 ## 9. Conclusion
 
-Adversarial evaluation of CampusVote v1.0 exposed biometric bypass, unauthenticated replay, unthrottled PIN guessing, silent database modification, and `100%` timing/IP linkage. Demonstrated in an isolated sandbox, CampusVote v2.1 pairs on-device DPDP-compliant biometrics, ECDSA assertions, Chaum RSA-2048 blind signatures, PIN rate limiting (`429`), CSPRNG mix-batching, and out-of-band Observer Merkle witnesses to enforce ballot secrecy and tamper evidence while clearly bounding its `K = 5` sandbox anonymity limits.
+Adversarial evaluation of CampusVote v1.0 exposed biometric bypass, unauthenticated replay, unthrottled PIN guessing, silent database modification, and `100%` timing/IP linkage. Demonstrated in an isolated sandbox, CampusVote v2.1 pairs on-device biometrics designed to follow the DPDP Act's consent requirements, ECDSA assertions, Chaum RSA-2048 blind signatures, PIN rate limiting (`429`), CSPRNG mix-batching (`2.4%–4.8%` linkability at `N = 200–1,000`), and out-of-band Observer Merkle witnesses to enforce ballot secrecy and tamper evidence under our sandbox test conditions while clearly bounding its key-custody and deployment requirements.
 
 ---
 
