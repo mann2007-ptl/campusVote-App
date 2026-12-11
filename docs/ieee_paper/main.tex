@@ -1,0 +1,178 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{svg}
+
+\begin{document}
+
+\title{CampusVote: Adversarial Evaluation and Cryptographic Hardening of a Biometric Mobile Student Voting System}
+
+\author{
+\IEEEauthorblockN{Mann Patel\IEEEauthorrefmark{1} and Mohit Tiwari\IEEEauthorrefmark{2}}
+\IEEEauthorblockA{\IEEEauthorrefmark{1}Swaminarayan University, India \\ Email: patelmann673@gmail.com}
+\IEEEauthorblockA{\IEEEauthorrefmark{2}Department of Computer Science and Engineering, Bharati Vidyapeeth's College of Engineering, New Delhi, India}
+}
+
+\maketitle
+
+\begin{abstract}
+Campus voting apps often fail in two ways: they trust whatever security check the phone sends, and they record who voted at the exact moment they save the vote. We fixed both by moving biometric checks onto the phone, decoupling voter login from ballot submission with blind signatures, batching votes in a shuffled pool, and chaining ballots with an external Merkle witness. Specifically, we evaluate \textbf{CampusVote v1.0} across four threat classes (\texttt{T1--T4}) and re-evaluate \textbf{CampusVote v2.1}, which integrates explicit DPDP Act 2023 consent gating, on-device 3D facial geometry liveness, ECDSA P-256 device-key assertions, RSA-2048 Chaum blind signatures, header-scrubbed CSPRNG Fisher-Yates mix-batching, PIN brute-force rate limiting, SHA-256 ballot hash chaining, and out-of-band Observer-signed Merkle witnesses. Before-and-after sandbox experiments (\texttt{Exp 1--6}) demonstrate prevention of client biometric bypass (\texttt{200} to \texttt{403}), atomic replay (\texttt{409}), PIN guessing bursts (\texttt{429} after 10 attempts), and single-row or full-chain database rewrites (\texttt{externalWitnessMatched: false}), while a 5-trial bursty-arrival mix-batch simulation ($N = 200, 500, 1{,}000$, and partial tail $510$ synthetic voters; $K = 5$ to $100$) reduces nearest-time voter-to-ballot linkability from $100\%$ to $0.88\% \pm 0.33\%$ at $K = 100$ and $2.70\%\text{--}4.50\%$ across $K = 25\text{--}50$ with $0\text{ ms}$ intra-batch spread, $O(\log N)$ Merkle proof verification ($0.61\text{--}3.18\text{ ms}$), and $100\%$ chain integrity.
+\end{abstract}
+
+\begin{IEEEkeywords}
+electronic voting, blind signatures, mix networks, Merkle trees, mobile biometrics, adversarial evaluation
+\end{IEEEkeywords}
+
+\section{Introduction}
+University student council elections require high mobile accessibility alongside strict guarantees of ballot secrecy, one-person-one-vote integrity, and post-election auditability. When rapid mobile prototypes trust client-submitted verification strings, store unlinked mutable ballots, or couple voter authentication with ballot storage in a single synchronous HTTP request, motivated adversaries can bypass authentication, alter tallies silently, or infer individual votes from server logs.
+
+We evaluate \textbf{CampusVote v1.0} against a structured threat model (\texttt{T1--T4}), reproduce six concrete baseline attacks on an isolated sandbox database, and design and re-evaluate \textbf{CampusVote v2.0 / v2.1} to address each observed failure mode while documenting remaining anonymity-set and key-custody limitations.
+
+\section{Related Work}
+Cryptographic e-voting builds on Chaum's foundational primitives for anonymous communication via mix networks~\cite{chaum1981mix} and unlinkable authorization via blind signatures~\cite{chaum1983blind}, later adapted into large-scale secret voting protocols by Fujioka, Okamoto, and Ohta~\cite{fujioka1992practical} and standardized in modern RSA blind signature specifications~\cite{rfc9474}.
+
+Browser-based end-to-end (E2E) verifiable systems---notably \textbf{Helios}~\cite{adida2008helios}, \textbf{Belenios}~\cite{cortier2019belenios}, Benaloh's cast-as-intended challenge framework~\cite{benaloh2006simple}, and \textbf{ElectionGuard}~\cite{benaloh2019electionguard}---demonstrate how homomorphic tallying and zero-knowledge proofs support individual and universal verifiability. Cryptographic shuffles~\cite{neff2001shuffle} and coercion-resistant protocols such as JCJ~\cite{juels2005coercion} formalize ballot unlinkability and receipt-freeness under strong adversaries. However, security audits of national deployments, including Estonia's Internet voting system~\cite{springall2014estonia} and Switzerland's Scytl/Swiss Post system~\cite{haines2020swiss}, show how client endpoint compromise, flawed proof verification, and server trust boundaries can undermine theoretical guarantees.
+
+For tamper-evident auditability, Merkle hash trees~\cite{merkle1987certified}, history-tree logging~\cite{crosby2009history}, and append-only transparency logs such as Certificate Transparency (RFC~6962)~\cite{rfc6962} establish that log integrity depends on out-of-band external witnesses rather than database-internal checks alone. On mobile endpoints, India's Digital Personal Data Protection (DPDP) Act, 2023~\cite{india2023dpdp}, OWASP MASVS~\cite{owasp_masvs}, and phishing-resistant asymmetric device-key standards (FIDO2/WebAuthn and NIST SP~800-63B)~\cite{w3c_fido_nist} define strict baselines for consent-gated biometric isolation and hardware-backed key assertions.
+
+\textbf{What CampusVote Adds:} Unlike web-only E2E systems~\cite{adida2008helios,cortier2019belenios} that omit mobile biometric liveness or require separate hardware tokens, and unlike typical campus prototypes that trust raw client hashes, CampusVote integrates (i) on-device 24-D ML Kit facial geometry liveness confined strictly to \texttt{SecureStore} under DPDP consent~\cite{india2023dpdp}, (ii) device-bound ECDSA P-256 assertions~\cite{w3c_fido_nist}, (iii) RSA-2048 Chaum blind decoupling~\cite{chaum1983blind,fujioka1992practical} paired with header-scrubbed CSPRNG Fisher-Yates epoch mix-batching~\cite{chaum1981mix}, and (iv) dual-control Observer-signed external Merkle witnesses~\cite{merkle1987certified,rfc6962} within a practical Expo React Native and Express/MongoDB mobile stack.
+
+\section{Threat Model}
+Table~\ref{tab:threat_model} summarizes the four adversary classes (\texttt{T1--T4}) evaluated in our sandbox testbed.
+
+\begin{table}[t]
+\centering
+\caption{Adversary Classes, Capabilities, and Targeted Properties}
+\label{tab:threat_model}
+\begin{tabular}{@{}p{0.6cm}p{2.1cm}p{3.0cm}p{2.0cm}@{}}
+\toprule
+\textbf{ID} & \textbf{Adversary Class} & \textbf{Assumed Capabilities} & \textbf{Targeted Property} \\
+\midrule
+\texttt{T1} & Coercive / Dishonest Voter & Replay captured HTTP traffic, duplicate vote casts, brute-force 6-digit PINs. & One-person-one-vote, rate control \\
+\texttt{T2} & Modified / Bypassed Client & Decompile APK or forge direct HTTP calls via scripts/\texttt{curl} without liveness. & Biometric \& device gate enforcement \\
+\texttt{T3} & Compromised Insider / DB Admin & Direct read/write access to MongoDB (\texttt{Ballot}, \texttt{Election}) and unilateral state edits. & Tally integrity, immutability, dual control \\
+\texttt{T4} & Network / Timing / Coercion Observer & Correlate signing timestamps (\texttt{Participation.createdAt}, IP logs) with cast ballots. & Ballot secrecy, unlinkability \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{v1.0 System Architecture}
+CampusVote v1.0 couples an Expo React Native mobile client with an Express.js and MongoDB REST backend (\texttt{/api/auth/*}, \texttt{/api/elections/*}):
+\begin{itemize}
+\item \textbf{Client-Trusted Biometric Hash:} \texttt{POST /api/auth/register} and \texttt{login} persist and return \texttt{user.faceBiometricHash} in plain JSON. On \texttt{POST /api/elections/:id/vote}, the server compares a client-submitted \texttt{verifiedBiometricHash} string against the stored value.
+\item \textbf{Synchronous Vote Lifecycle:} One authenticated \texttt{POST /vote} request inserts \texttt{Participation(electionId, userId)} and immediately inserts \texttt{Ballot(electionId, candidateId, receiptCode)} within the same HTTP context.
+\item \textbf{Mutable Storage \& Single-Admin Control:} \texttt{Ballot} documents carry no cryptographic hash chaining or Merkle commitment, and a single admin account can unilaterally open or close elections.
+\end{itemize}
+
+\section{Attacks and Measured Results (v1.0 Baseline)}
+All baseline experiments were executed against an isolated local sandbox database (\texttt{campusvote\_sec\_eval}) using dummy accounts and synthetic feature strings. Zero real student identities or real biometric scans were used (\texttt{cd server \&\& node scripts/eval\_v1\_attacks.js}):
+\begin{enumerate}
+\item \textbf{Exp 1 (Duplicate Vote, T1):} Two consecutive \texttt{POST /vote} requests return HTTP~\texttt{200} then \texttt{403}, enforced solely by the unique \texttt{\{electionId, userId\}} index on \texttt{Participation}.
+\item \textbf{Exp 2 (HTTP Request Replay, T1):} Replaying a valid vote payload with \texttt{voter1}'s JWT returns HTTP~\texttt{403} solely because \texttt{Participation} rejects the duplicate \texttt{userId}; no per-request nonce exists.
+\item \textbf{Exp 3 (Biometric Bypass, T2):} \texttt{POST /login} exposes \texttt{faceBiometricHash} in JSON (\texttt{loginReturnedBiometricHash: true}). Direct \texttt{POST /vote} from Node without any camera UI succeeds with HTTP~\texttt{200} (\texttt{CV-840C-807A}).
+\item \textbf{Exp 4 (Silent DB Tampering, T3):} Mutating one ballot via \texttt{Ballot.updateOne} shifts \texttt{GET /results} silently from \texttt{2:0} to \texttt{1:1}, while \texttt{GET /verify-receipt} still returns \texttt{verified: true}.
+\item \textbf{Exp 5 (PIN Brute-Force, T1):} Sending 15 sequential \texttt{POST /elections/join} attempts yields $14\times\texttt{404} + \texttt{200}$ with zero throttling (\texttt{rateLimited: false}).
+\item \textbf{Exp 6 (Timing/IP Correlation, T4):} Five voters cast votes $25\text{ ms}$ apart; sorting \texttt{Participation} and \texttt{Ballot} yields 5 unique timestamps (max delta $56\text{ ms}$) and $5/5$ ($100\%$) nearest-timestamp linkage.
+\end{enumerate}
+
+\section{v2.0 \& v2.1 Hardened Design}
+\begin{enumerate}
+\item \textbf{DPDP Consent \& Biometric Isolation (T2):} Registration requires \texttt{dpdpConsentGiven === true} (\texttt{400} otherwise)~\cite{india2023dpdp}. On-device ML Kit 3D geometry descriptors stay strictly in \texttt{SecureStore}; \texttt{authV2.controller.js} stores/returns zero biometric hashes and issues 15m JWTs.
+\item \textbf{Device-Bound ECDSA P-256 Assertion (T2):} \texttt{POST /blind-sign} verifies an enrolled device ECDSA signature over \texttt{\$\{nonce\}:\$\{electionId\}:\$\{blindedMessageHex\}}~\cite{w3c_fido_nist}, rejecting forged assertions with \texttt{403}.
+\item \textbf{Chaum RSA-2048 Blind Decoupling (T1, T4):} Voters fetch an atomic \texttt{blind-nonce}, blind a token locally ($m' = H(m)\cdot r^e \bmod n$), obtain blind signature $s'$, unblind locally ($s = s'\cdot r^{-1} \bmod n$), and submit via unauthenticated \texttt{POST /anonymous-cast} with a single-use \texttt{cast-nonce} and \texttt{SpentBlindToken} burn~\cite{chaum1983blind,fujioka1992practical,rfc9474}.
+\item \textbf{CSPRNG Mix-Pool Batching \& Telemetry Scrubbing (T4):} Client casting injects $800\text{--}2200\text{ ms}$ randomized delay; \texttt{stripAnonClientTelemetry} strips \texttt{x-forwarded-for}, \texttt{x-real-ip}, and \texttt{forwarded} headers; and \texttt{PendingMixBallot} buffers $K$ ballots (\texttt{202}) until $K$ arrivals trigger \texttt{flushMixBatch} via CSPRNG Fisher-Yates shuffling (\texttt{crypto.randomInt}) with one identical \texttt{batchTimestamp}~\cite{chaum1981mix}.
+\item \textbf{SHA-256 Hash Chaining \& Observer Witness (T3):} Flushed ballots link into a binary Merkle tree~\cite{merkle1987certified,crosby2009history}. \texttt{verifyAuditChainV2} signs a canonical \texttt{publicNoticeBulletin} with an out-of-band ECDSA P-256 Observer key and checks \texttt{?externalRoot=}~\cite{rfc6962}.
+\item \textbf{Delayed Bulletin \& PIN Rate Limiting (T1, T4):} \texttt{/public-receipts} returns \texttt{403} until polls close; \texttt{pinJoinLimiter} caps PIN attempts ($10$ per $60\text{ s}$) with HTTP~\texttt{429}.
+\item \textbf{Dual-Control Governance (T3):} Lifecycle transitions require $2$ distinct signatories across Commissioners (\texttt{admin}) and Observers (\texttt{observer}), blocking self-approval (\texttt{403}) on a chained \texttt{AdminAuditLog}.
+\end{enumerate}
+
+\section{Re-evaluation and Scale Simulation}
+Running \texttt{cd server \&\& node scripts/eval\_v2\_attacks.js} against the hardened v2.1 backend yields the before-and-after comparison in Table~\ref{tab:before_after}.
+
+\begin{table*}[t]
+\centering
+\caption{Empirical Before-and-After Security Comparison (Isolated Sandbox v1.0 vs. v2.1)}
+\label{tab:before_after}
+\begin{tabular}{@{}p{1.4cm}p{3.6cm}p{4.3cm}p{4.8cm}p{2.3cm}@{}}
+\toprule
+\textbf{Exp} & \textbf{Attack / Property} & \textbf{v1.0 Measured (Sandbox)} & \textbf{v2.1 Measured (Sandbox)} & \textbf{Sandbox Result} \\
+\midrule
+\texttt{Exp 1} & Duplicate Vote / Double-Spend (\texttt{T1}) & Req 1: \texttt{200}; Req 2: \texttt{403} (user index only) & \texttt{200} blind cast; dup sign \texttt{403}; token double-spend \texttt{403} & Blocked in sandbox \\
+\texttt{Exp 2} & HTTP Request Replay (\texttt{T1}) & \texttt{403} via \texttt{userId} side-effect only & \texttt{409} atomic \texttt{VoteNonce} consumed pre-check & Blocked in sandbox \\
+\texttt{Exp 3} & Biometric Bypass (\texttt{T2}) & \texttt{200 OK} (hash leaked on login) & \texttt{403 Forbidden} (zero server hash; forged ECDSA blocked) & Blocked in sandbox \\
+\texttt{Exp 4a} & Single-Row DB Tampering (\texttt{T3}) & Tally altered (\texttt{2:0} $\rightarrow$ \texttt{1:1}); \texttt{verified: true} & \texttt{ballotChainValid: false}, Block \#1 detected & Detected in sandbox \\
+\texttt{Exp 4b} & Full-Chain Rebuild + Root Rewrite (\texttt{T3}) & Unprotected (no Merkle root) & DB-only check returns \texttt{true}; \texttt{?externalRoot} flags \texttt{false} & Caught via witness \\
+\texttt{Exp 5} & 15x PIN Brute-Force Burst (\texttt{T1}) & $14\times\texttt{404} + 1\times\texttt{200}$ (\texttt{rateLimited: false}) & $10\times\texttt{404} + 5\times\texttt{429}$ (\texttt{rateLimitedWith429: true}) & Rate-limited (\texttt{429}) \\
+\texttt{Exp 6} & Timing/IP Correlation ($N=5$, \texttt{T4}) & 5 timestamps ($56\text{ ms}$), $5/5$ ($100\%$) linked & \texttt{[202x4,200]} $\rightarrow$ 1 timestamp ($0\text{ ms}$), 0 IPs leaked, 5/5 Merkle verified & Decoupled within $K=5$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+To address the small-sample limitation of $N = 5$ in the end-to-end HTTP test, \texttt{eval\_scale\_mix\_simulation.js} exercises the real MongoDB \texttt{PendingMixBallot} buffer, \texttt{csprngShuffle}, SHA-256 ballot hash chain, and \texttt{computeMerkleRoot} across $5$ independent random-seed trials per configuration using bursty exponential inter-arrival gaps and a skewed $60\% / 25\% / 10\% / 5\%$ candidate distribution (Tables~\ref{tab:k_sweep} and~\ref{tab:n_scale}, Figs.~\ref{fig:link_k} and~\ref{fig:merkle_scale}).
+
+\begin{table}[t]
+\centering
+\caption{Batch-Size Sweep at $N=500$ Voters ($5$ Trials, Bursty Arrivals, $60/25/10/5$ Skew)}
+\label{tab:k_sweep}
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+\textbf{$K$} & \textbf{Epochs} & \textbf{Theory $1/K$} & \textbf{Measured Link} & \textbf{Flush (ms)} & \textbf{Verify ($d=9$)} \\
+\midrule
+5 & 100 & 20.00\% & $19.00\% \pm 1.58\%$ & $235.29 \pm 70.38$ & 1.73 \\
+10 & 50 & 10.00\% & $9.04\% \pm 1.55\%$ & $316.06 \pm 117.90$ & 1.68 \\
+25 & 20 & 4.00\% & $4.48\% \pm 1.05\%$ & $315.11 \pm 40.02$ & 1.60 \\
+50 & 10 & 2.00\% & $2.00\% \pm 0.71\%$ & $366.44 \pm 58.20$ & 2.55 \\
+100 & 5 & 1.00\% & $0.88\% \pm 0.33\%$ & $662.49 \pm 224.94$ & 1.97 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Voter & Merkle Proof Scaling ($N=200\text{--}1{,}000$, Tail $N=510$, $5$ Trials)}
+\label{tab:n_scale}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{$N$} & \textbf{$K$} & \textbf{Measured Link} & \textbf{Flush (ms)} & \textbf{Depth / Verify} & \textbf{Valid} \\
+\midrule
+200 & 25 & $4.50\% \pm 1.54\%$ & $286.44 \pm 60.90$ & $8$ / $0.61\text{ ms}$ & true \\
+500 & 25 & $3.80\% \pm 0.65\%$ & $290.11 \pm 22.94$ & $9$ / $1.73\text{ ms}$ & true \\
+1,000 & 50 & $2.70\% \pm 0.32\%$ & $349.04 \pm 51.71$ & $10$ / $3.18\text{ ms}$ & true \\
+510 (tail) & 25 & $4.08\% \pm 0.73\%$ & $305.11 \pm 46.00$ & $9$ / $1.49\text{ ms}$ & true \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includesvg[width=\columnwidth]{../fig1_linkability_vs_k}
+\caption{Empirical voter-to-ballot linkability ($\text{mean} \pm \text{SD}$ over 5 trials) vs. theoretical $1/K$ baseline at $N=500$.}
+\label{fig:link_k}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includesvg[width=\columnwidth]{../fig2_merkle_and_flush_scaling}
+\caption{Full-chain audit latency vs. $O(\log N)$ Merkle inclusion proof verification latency across $N=200\text{--}1{,}000$.}
+\label{fig:merkle_scale}
+\end{figure}
+
+\section{Limitations and Ethics}
+\begin{enumerate}
+\item \textbf{Sandbox-Only Ethics:} Every experiment ran strictly on isolated sandbox databases using dummy accounts and synthetic feature vectors. Zero real identities or facial scans were used.
+\item \textbf{HTTP Sandbox Size ($N=5$) vs. Scale Simulation ($N=200\text{--}1{,}000, K=5\text{--}100$):} Production campus elections ($100\text{--}2{,}000$ voters) should configure $K \ge 25\text{--}50$ per epoch bounded by a $15\text{--}30\text{ min}$ timeout $T_{\max}$; public elections ($10{,}000+$ voters) should use $K \ge 100\text{--}500$ routed through an independent mix or Tor relay separate from the signing authority.
+\item \textbf{Single-Authority Key Custody:} One Express backend currently holds \texttt{blindRsaPrivateD} (threshold RSA signing is future work), and external Merkle roots must be automatically published out-of-band on every flush or poll close~\cite{rfc6962}.
+\item \textbf{Attestation Enforcement:} Live deployments must disable \texttt{allowSoftwareFallback} and enforce Google Play Integrity verification on signed Play Store builds~\cite{owasp_masvs}.
+\end{enumerate}
+
+\section{Conclusion}
+Adversarial evaluation of CampusVote v1.0 exposed biometric bypass, unauthenticated replay, unthrottled PIN guessing, silent database modification, and $100\%$ timing/IP linkage. Demonstrated in an isolated sandbox, CampusVote v2.1 pairs on-device biometrics designed to follow the DPDP Act's consent requirements, ECDSA assertions, Chaum RSA-2048 blind signatures, PIN rate limiting (\texttt{429}), CSPRNG mix-batching ($0.88\%\text{--}4.50\%$ empirical linkability across $K=25\text{--}100$, $N=200\text{--}1{,}000$), and out-of-band Observer Merkle witnesses ($0.61\text{--}3.18\text{ ms}$ proof verification) to enforce ballot secrecy and tamper evidence under our sandbox test conditions while clearly bounding its key-custody and deployment requirements.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

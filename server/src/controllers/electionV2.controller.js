@@ -109,7 +109,7 @@ exports.createElectionV2 = async (req, res) => {
     const reqApprovals = [1, 2, 3].includes(Number(requiredApprovals)) ? Number(requiredApprovals) : 2;
     const enableNota = allowNota !== false;
     const deptFilter = eligibleDepartment && String(eligibleDepartment).trim() ? String(eligibleDepartment).trim() : 'ALL';
-    const batchTarget = Math.min(50, Math.max(1, Number(mixBatchSize) || 1));
+    const batchTarget = Math.min(500, Math.max(1, Number(mixBatchSize) || 1));
 
     const election = await Election.create({
       title: title.trim(),

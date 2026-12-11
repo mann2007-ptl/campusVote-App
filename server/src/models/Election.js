@@ -87,7 +87,7 @@ const electionSchema = new mongoose.Schema(
       type: Number,
       default: 1,
       min: 1,
-      max: 50,
+      max: 500,
     },
     governancePolicy: {
       requiredApprovals: { type: Number, default: 2, min: 1, max: 3 },

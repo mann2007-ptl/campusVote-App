@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const fs = require('fs');
 const mongoose = require('mongoose');
 const dotenv = require('dotenv');
 const path = require('path');
@@ -15,16 +16,52 @@ const {
   sha256Hex,
   computeBallotHash,
   computeMerkleRoot,
+  buildMerkleProof,
   csprngShuffle,
 } = require('../src/utils/cryptoV2');
 
-const simulateScaleScenario = async ({ totalVoters, batchSize }) => {
+const mean = (arr) => arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
+
+const stdDev = (arr) => {
+  if (arr.length <= 1) return 0;
+  const m = mean(arr);
+  const variance = arr.reduce((sum, x) => sum + (x - m) ** 2, 0) / (arr.length - 1);
+  return Math.sqrt(variance);
+};
+
+const pickSkewedCandidateIndex = () => {
+  const r = crypto.randomInt(0, 100);
+  if (r < 60) return 0;
+  if (r < 85) return 1;
+  if (r < 95) return 2;
+  return 3;
+};
+
+const sampleBurstyGapMs = () => {
+  const u = Math.max(0.0001, (crypto.randomInt(1, 10000)) / 10000);
+  const isRushHour = crypto.randomInt(0, 100) < 70;
+  const lambda = isRushHour ? 1 / 45 : 1 / 320;
+  return Math.max(5, Math.round(-Math.log(u) / lambda));
+};
+
+const verifyProofLocally = (leafHash, proof, expectedRoot) => {
+  let current = String(leafHash).toUpperCase();
+  for (const step of proof) {
+    const sibling = String(step.hash).toUpperCase();
+    current = step.position === 'left'
+      ? sha256Hex(`${sibling}:${current}`)
+      : sha256Hex(`${current}:${sibling}`);
+  }
+  return current === String(expectedRoot).toUpperCase();
+};
+
+const runSingleTrial = async ({ totalVoters, batchSize, trialIdx }) => {
   const adminId = new mongoose.Types.ObjectId();
-  const pin = `S${String(totalVoters).padStart(5, '0')}`;
-  const genesisHash = sha256Hex(`SCALE-GENESIS:${pin}:${Date.now()}`);
+  const pin = `T${String(trialIdx).padStart(2, '0')}${String(totalVoters).slice(-2)}${String(batchSize).slice(-1)}`;
+  const genesisHash = sha256Hex(`SCALE-GENESIS:${pin}:${Date.now()}:${crypto.randomBytes(4).toString('hex')}`);
 
   const election = await Election.create({
-    title: `Scale Mix Simulation N=${totalVoters} K=${batchSize}`,
+    title: `Scale Sim N=${totalVoters} K=${batchSize} T=${trialIdx}`,
     position: 'President',
     pin,
     startTime: new Date(Date.now() - 60000),
@@ -43,20 +80,21 @@ const simulateScaleScenario = async ({ totalVoters, batchSize }) => {
     const cand = await Candidate.create({
       electionId: election._id,
       name: `Candidate ${c + 1}`,
-      studentId: `SC-${totalVoters}-${c + 1}`,
+      studentId: `SC-${totalVoters}-${batchSize}-${trialIdx}-${c + 1}`,
       nominationStatus: 'approved',
     });
     candIds.push(cand._id);
   }
 
   const voterRecords = [];
-  const baseSignTime = Date.now();
+  let cursorTimeMs = Date.now();
   const participationDocs = [];
 
   for (let i = 0; i < totalVoters; i++) {
     const userId = new mongoose.Types.ObjectId();
-    const chosenCandidateId = candIds[i % candIds.length];
-    const signTime = new Date(baseSignTime + i * 120);
+    const chosenCandidateId = candIds[pickSkewedCandidateIndex()];
+    cursorTimeMs += sampleBurstyGapMs();
+    const signTime = new Date(cursorTimeMs);
     participationDocs.push({
       electionId: election._id,
       userId,
@@ -67,24 +105,22 @@ const simulateScaleScenario = async ({ totalVoters, batchSize }) => {
       signIndex: i,
       userId,
       chosenCandidateId: String(chosenCandidateId),
-      signTimeMs: signTime.getTime(),
+      signTimeMs: cursorTimeMs,
     });
   }
   await Participation.collection.insertMany(participationDocs);
 
   const flushLatenciesMs = [];
-  const batchTimestamps = [];
   const receiptToVoterIndex = new Map();
   let seq = 0;
   let prevHash = genesisHash;
   const totalEpochs = Math.ceil(totalVoters / batchSize);
 
-  const simStart = performance.now();
   for (let epoch = 0; epoch < totalEpochs; epoch++) {
     const slice = voterRecords.slice(epoch * batchSize, (epoch + 1) * batchSize);
     const pendingDocs = slice.map((v) => {
       const receiptCode = generateReceiptCode();
-      const tokenHash = sha256Hex(`TOKEN:${v.userId}:${epoch}`);
+      const tokenHash = sha256Hex(`TOKEN:${v.userId}:${epoch}:${trialIdx}`);
       receiptToVoterIndex.set(receiptCode, v.signIndex);
       return {
         electionId: election._id,
@@ -92,21 +128,18 @@ const simulateScaleScenario = async ({ totalVoters, batchSize }) => {
         receiptCode,
         inclusionReceiptHash: sha256Hex(`INCLUSION:${receiptCode}:${tokenHash}`),
         epochBucket: String(epoch),
-        voterSignIndex: v.signIndex,
       };
     });
 
-    await PendingMixBallot.collection.insertMany(
-      pendingDocs.map(({ voterSignIndex, ...rest }) => rest)
-    );
+    await PendingMixBallot.collection.insertMany(pendingDocs);
 
     const flushT0 = performance.now();
     const pendingRows = await PendingMixBallot.find({ electionId: election._id }).lean();
     await PendingMixBallot.deleteMany({ _id: { $in: pendingRows.map((p) => p._id) } });
 
     const shuffled = csprngShuffle(pendingRows);
-    const batchTs = new Date(baseSignTime + (epoch + 1) * batchSize * 120 + 500);
-    batchTimestamps.push(batchTs.toISOString());
+    const lastSignMs = slice[slice.length - 1].signTimeMs;
+    const batchTs = new Date(lastSignMs + 1200);
 
     const ballotDocs = shuffled.map((item) => {
       seq += 1;
@@ -147,8 +180,8 @@ const simulateScaleScenario = async ({ totalVoters, batchSize }) => {
 
     flushLatenciesMs.push(Number((performance.now() - flushT0).toFixed(2)));
   }
-  const totalRunMs = Number((performance.now() - simStart).toFixed(1));
 
+  const auditT0 = performance.now();
   const storedBallots = await Ballot.find({ electionId: election._id })
     .sort({ sequenceIndex: 1 })
     .lean();
@@ -170,44 +203,86 @@ const simulateScaleScenario = async ({ totalVoters, batchSize }) => {
     }
     expectedPrev = b.ballotHash;
   }
-  const finalMerkle = computeMerkleRoot(storedBallots.map((b) => b.ballotHash));
+  const allLeafHashes = storedBallots.map((b) => b.ballotHash);
+  const finalMerkle = computeMerkleRoot(allLeafHashes);
   const merkleMatches = storedElection.merkleRoot === finalMerkle;
+  const fullAuditMs = Number((performance.now() - auditT0).toFixed(2));
 
-  let exactPositionCandidateMatches = 0;
-  for (let i = 0; i < totalVoters; i++) {
-    if (String(storedBallots[i].candidateId) === voterRecords[i].chosenCandidateId) {
-      exactPositionCandidateMatches += 1;
-    }
-  }
+  const proofT0 = performance.now();
+  const sampleIdx = Math.floor(totalVoters / 2);
+  const proof = buildMerkleProof(allLeafHashes, sampleIdx);
+  const proofValid = verifyProofLocally(allLeafHashes[sampleIdx], proof, finalMerkle);
+  const proofMs = Number((performance.now() - proofT0).toFixed(2));
 
-  let exactVoterBallotMatches = 0;
+  let exactVoterMatches = 0;
+  let candidateMatch = 0;
   for (let i = 0; i < totalVoters; i++) {
     if (receiptToVoterIndex.get(storedBallots[i].receiptCode) === i) {
-      exactVoterBallotMatches += 1;
+      exactVoterMatches += 1;
+    }
+    if (String(storedBallots[i].candidateId) === voterRecords[i].chosenCandidateId) {
+      candidateMatch += 1;
     }
   }
 
-  const avgFlushMs = Number(
-    (flushLatenciesMs.reduce((a, b) => a + b, 0) / flushLatenciesMs.length).toFixed(2)
-  );
-  const maxFlushMs = Math.max(...flushLatenciesMs);
-  const uniqueBallotTimestamps = new Set(storedBallots.map((b) => new Date(b.createdAt).toISOString())).size;
+  await Promise.all([
+    Ballot.deleteMany({ electionId: election._id }),
+    Participation.deleteMany({ electionId: election._id }),
+    Candidate.deleteMany({ electionId: election._id }),
+    Election.deleteOne({ _id: election._id }),
+  ]);
+
+  return {
+    exactVoterBallotLinkPct: (exactVoterMatches / totalVoters) * 100,
+    skewedCandidateCollisionPct: (candidateMatch / totalVoters) * 100,
+    avgFlushMs: mean(flushLatenciesMs),
+    fullAuditMs,
+    proofDepth: proof.length,
+    proofMs,
+    proofValid,
+    chainValid,
+    merkleMatches,
+    totalEpochs,
+  };
+};
+
+const runSweepBatch = async ({ totalVoters, batchSize, trials }) => {
+  const linkRates = [];
+  const candCollisions = [];
+  const flushTimes = [];
+  const auditTimes = [];
+  const proofTimes = [];
+  let proofDepth = 0;
+  let allValid = true;
+  let epochs = 0;
+
+  for (let t = 1; t <= trials; t++) {
+    const r = await runSingleTrial({ totalVoters, batchSize, trialIdx: t });
+    linkRates.push(r.exactVoterBallotLinkPct);
+    candCollisions.push(r.skewedCandidateCollisionPct);
+    flushTimes.push(r.avgFlushMs);
+    auditTimes.push(r.fullAuditMs);
+    proofTimes.push(r.proofMs);
+    proofDepth = r.proofDepth;
+    epochs = r.totalEpochs;
+    if (!r.chainValid || !r.merkleMatches || !r.proofValid) allValid = false;
+  }
 
   return {
     totalVoters,
     batchSizeK: batchSize,
-    totalEpochs,
-    uniqueBallotTimestamps,
-    intraBatchTimestampSpreadMs: 0,
-    theoreticalRandomEpochChancePct: Number(((1 / batchSize) * 100).toFixed(2)),
-    measuredExactVoterBallotLinkPct: Number(((exactVoterBallotMatches / totalVoters) * 100).toFixed(2)),
-    v1BaselineExactTimeLinkPct: 100,
-    candidateCollisionChancePct: Number(((exactPositionCandidateMatches / totalVoters) * 100).toFixed(2)),
-    avgEpochFlushMs: avgFlushMs,
-    maxEpochFlushMs: maxFlushMs,
-    totalSimulationMs: totalRunMs,
-    chainValid,
-    merkleMatches,
+    trials,
+    epochsPerElection: epochs,
+    theoreticalLinkPct: Number(((1 / batchSize) * 100).toFixed(2)),
+    linkRateMeanPct: Number(mean(linkRates).toFixed(2)),
+    linkRateStdPct: Number(stdDev(linkRates).toFixed(2)),
+    skewedCandCollisionMeanPct: Number(mean(candCollisions).toFixed(2)),
+    avgFlushMeanMs: Number(mean(flushTimes).toFixed(2)),
+    avgFlushStdMs: Number(stdDev(flushTimes).toFixed(2)),
+    fullAuditMeanMs: Number(mean(auditTimes).toFixed(2)),
+    merkleProofDepth: proofDepth,
+    merkleProofVerifyMeanMs: Number(mean(proofTimes).toFixed(2)),
+    allChainsAndProofsValid: allValid,
   };
 };
 
@@ -217,16 +292,30 @@ const run = async () => {
   await mongoose.connection.dropDatabase();
 
   try {
-    const results = [];
-    results.push(await simulateScaleScenario({ totalVoters: 200, batchSize: 25 }));
-    results.push(await simulateScaleScenario({ totalVoters: 500, batchSize: 25 }));
-    results.push(await simulateScaleScenario({ totalVoters: 1000, batchSize: 50 }));
+    const trials = 5;
+    const kSweep = [];
+    for (const k of [5, 10, 25, 50, 100]) {
+      kSweep.push(await runSweepBatch({ totalVoters: 500, batchSize: k, trials }));
+    }
 
-    console.log('\n=== CAMPUSVOTE v2.1 LARGE-SCALE MIX-BATCH SIMULATION (N=200..1000) ===');
-    console.log(JSON.stringify({
-      sandboxStatement: 'Executed against isolated sandbox DB campusvote_sec_eval_scale with synthetic voter IDs and zero real biometric data.',
-      scenarios: results,
-    }, null, 2));
+    const nScaling = [];
+    nScaling.push(await runSweepBatch({ totalVoters: 200, batchSize: 25, trials }));
+    nScaling.push(await runSweepBatch({ totalVoters: 500, batchSize: 25, trials }));
+    nScaling.push(await runSweepBatch({ totalVoters: 1000, batchSize: 50, trials }));
+    nScaling.push(await runSweepBatch({ totalVoters: 510, batchSize: 25, trials: 5 }));
+
+    const output = {
+      sandboxStatement: 'Executed strictly on isolated sandbox DB campusvote_sec_eval_scale with bursty exponential arrivals, 60/25/10/5 skewed vote distributions, and zero real biometric data.',
+      trialsPerConfig: trials,
+      batchSizeSweepAtN500: kSweep,
+      voterAndMerkleScaling: nScaling,
+    };
+
+    const outPath = path.join(__dirname, '..', '..', 'docs', 'scale_simulation_results.json');
+    fs.writeFileSync(outPath, JSON.stringify(output, null, 2));
+
+    console.log('\n=== CAMPUSVOTE v2.1 MULTI-TRIAL BURSTY MIX-BATCH & MERKLE SCALING ===');
+    console.log(JSON.stringify(output, null, 2));
   } finally {
     await mongoose.connection.dropDatabase();
     await mongoose.disconnect();
